@@ -1,0 +1,435 @@
+/* Eventum site styles — layered on Catena tokens.css & shell.css */
+
+.evt-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.evt-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.evt-brand-logo {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: 13px;
+  box-shadow: var(--shadow-sm);
+}
+
+.evt-metrics-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-md);
+}
+
+.evt-metrics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+
+.evt-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.evt-kpi {
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+}
+
+.evt-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--fg);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.evt-kpi-val.is-accent {
+  color: var(--ne);
+}
+
+.evt-kpi-label {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  margin-top: 4px;
+  line-height: 1.35;
+}
+
+.evt-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.evt-sem-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.evt-sem-card.is-fact {
+  border-top: 3px solid var(--cm);
+}
+
+.evt-sem-card.is-cond {
+  border-top: 3px solid var(--ne);
+}
+
+.evt-sem-title {
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+
+.evt-sem-body {
+  margin: 0;
+  font-size: 14px;
+  color: var(--fg-dim);
+  line-height: 1.6;
+}
+
+.evt-sem-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--fg-dim);
+  line-height: 1.55;
+}
+
+.evt-sem-list li + li {
+  margin-top: 5px;
+}
+
+/* Interactive 6-Scenario Simulator */
+.evt-sim-shell {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+  padding: 20px 22px;
+  box-shadow: var(--shadow-md);
+}
+
+.evt-sim-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.evt-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.evt-tab-btn:hover {
+  border-color: var(--line-hi);
+  color: var(--fg);
+}
+
+.evt-tab-btn[aria-selected="true"] {
+  border-color: var(--ne);
+  background: var(--ne-soft);
+  color: var(--fg);
+}
+
+.evt-sim-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 18px;
+  margin-top: 16px;
+  align-items: start;
+}
+
+.evt-dag-stage {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-code);
+  padding: 14px;
+  overflow: hidden;
+}
+
+.evt-dag-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.evt-sim-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.evt-sim-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evt-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.evt-step-btn {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.evt-step-btn:hover {
+  border-color: var(--line-hi);
+  background: var(--bg-card-hover);
+}
+
+.evt-step-btn[aria-current="step"] {
+  border-color: var(--ne);
+  background: var(--ne-soft);
+}
+
+.evt-step-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fg-mute);
+  min-width: 24px;
+}
+
+.evt-step-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.evt-step-op {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.evt-step-note {
+  display: block;
+  font-size: 12px;
+  color: var(--fg-dim);
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.evt-step-detail {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+}
+
+.evt-digest-bar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.evt-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.evt-pill {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.evt-pill:hover {
+  border-color: var(--line-hi);
+  color: var(--fg);
+}
+
+.evt-pill.is-active {
+  border-color: var(--ne);
+  background: var(--ne-soft);
+  color: var(--fg);
+}
+
+.evt-conf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+  gap: 10px;
+}
+
+.evt-conf-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.evt-conf-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.evt-conf-id {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.evt-conf-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  line-height: 1.45;
+}
+
+.evt-brief-box {
+  width: 100%;
+  min-height: 240px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-code);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.evt-brief-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.evt-status-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--line);
+}
+
+.eco-table td:last-child {
+  white-space: nowrap;
+}
+
+.evt-status-pass {
+  color: var(--ne);
+  border-color: var(--ne);
+  background: var(--ne-soft);
+}
+
+.evt-status-preview {
+  color: var(--fa);
+  border-color: var(--fa);
+  background: var(--fa-soft);
+}
+
+.evt-status-warn {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+@media (max-width: 900px) {
+  .evt-hero-grid,
+  .evt-two-col,
+  .evt-sim-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .evt-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+  .evt-sim-shell {
+    padding: 14px;
+  }
+}

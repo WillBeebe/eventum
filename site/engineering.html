@@ -1,0 +1,1013 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Eventum Engineering Blueprints — Architectural Schematics (CAT-EVT-001..004)</title>
+  <meta name="description" content="Exploded architectural blueprints for Eventum: single-authority SQLite WAL ingress-to-outbox engine, moving-input supersession fencing and two-store Vestigium apply, C01-C15 SIGKILL qualification and M3 10k/100/1k telemetry, and opt-in M4 Comlink federation.">
+  <link rel="canonical" href="https://eventum.fyi/engineering.html">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body data-root="." data-project="eventum" data-page="engineering">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <nav data-page-nav>
+      <a href="#dwg-01">CAT-EVT-001</a>
+      <a href="#dwg-02">CAT-EVT-002</a>
+      <a href="#dwg-03">CAT-EVT-003</a>
+      <a href="#dwg-04">CAT-EVT-004</a>
+      <a href="#boundaries">Live Gaps</a>
+    </nav>
+  </header>
+
+  <main id="main" class="eco-main">
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="eng-title">
+      <div class="kicker">
+        <span class="badge badge-ne">Catena Core · Eventum Local v1 (C01–C15)</span>
+        <span class="badge badge-cl">4 Blueprint Plates · DWG CAT-EVT-001..004</span>
+      </div>
+      <h1 id="eng-title">Eventum Architectural Blueprints</h1>
+      <p class="hero-lead">
+        Exploded drafting-board schematics of Eventum’s single-authority orchestration engine — from RFC 8785 JCS
+        ingress and SQLite WAL outbox durability to moving-input supersession fencing, real OS <code>SIGKILL</code>
+        two-store Vestigium recovery, M3 <code>10k / 100 / 1k</code> scale telemetry, and the opt-in M4 two-peer
+        Comlink federation boundary. Switch freely across Cyanotype 1954, Vellum Diazo, Mechanics 1962, and Slate CAD
+        or click any numbered callout pin to inspect source citations.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#dwg-01">Inspect Plates CAT-EVT-001..004</a>
+        <a class="btn" href="./index.html#simulator">Interactive 6-Scenario Simulator</a>
+        <a class="btn" href="./index.html">&larr; Eventum Overview</a>
+      </div>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-EVT-001: Single-Authority Durable Engine & WAL Pipeline        -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-01" aria-labelledby="dwg01-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 01 · Local v1 Durable Core (C01–C08)</div>
+          <h2 class="section-title" id="dwg01-h">DWG CAT-EVT-001 — Single-Authority Engine &amp; SQLite WAL Pipeline</h2>
+          <p class="section-lead">
+            End-to-end durable flow from canonical JCS ingress through embedded pure-Go SQLite WAL
+            (<code>synchronous=FULL</code>), subscription cutover cursors, deterministic UTC cron timers, pure
+            reducer decisions (<code>2,518 ops/s</code>), fair admission quotas, and outbox-before-dispatch adapters.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-evt-001" data-bp-theme="cyanotype" aria-label="DWG CAT-EVT-001 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 01</span>
+            <span class="bp-plate-title">CAT-EVT-001 · DURABLE ENGINE &amp; WAL PIPELINE</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 640" role="img" aria-label="DWG CAT-EVT-001 Single-Authority Engine and SQLite WAL Pipeline">
+              <defs>
+                <pattern id="evt1-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="evt1-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5" />
+                </pattern>
+                <marker id="evt1-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl" />
+                </marker>
+                <marker id="evt1-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="evt1-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                </marker>
+              </defs>
+
+              <!-- Drafting Frame & Rulers -->
+              <rect x="14" y="14" width="1012" height="612" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="596" class="bp-frame-inner" />
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="345" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="535" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-EVT-001 · SINGLE-AUTHORITY DURABLE ENGINE &amp; SQLITE WAL INGRESS-TO-OUTBOX PIPELINE</text>
+
+              <!-- 01 Ingress & RFC 8785 JCS -->
+              <g data-callout="01"
+                 data-callout-title="01 · Canonical Ingress &amp; RFC 8785 JCS Deduplication"
+                 data-callout-body="Every inbound event is validated against eventum.event/v1 (<=64 KiB, duplicate JSON keys rejected, forged internal topics &amp; foreign namespaces blocked by authz). RFC 8785 UTF-16 JCS canonicalization hashes identical redeliveries to one event_id while conflicting content under an existing key is audited as event_conflict without leaking raw payloads."
+                 data-callout-cite="contract/jcs.go · internal/router/ingress.go · internal/authz/authz.go"
+                 data-callout-badge="C01 · C14">
+                <rect x="40" y="70" width="286" height="156" rx="4" class="bp-box-filled" />
+                <rect x="40" y="70" width="286" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="40" y1="96" x2="326" y2="96" class="bp-line" />
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">INGRESS + RFC 8785 JCS</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">eventum.event/v1 (&lt;= 64 KiB)</text>
+                <text x="54" y="136" class="bp-text-sub" dominant-baseline="central">UTF-16 JCS key sort + duplicate reject</text>
+                <text x="54" y="156" class="bp-text-sub" dominant-baseline="central">100 shuffled redeliveries -&gt; 1 receipt</text>
+                <text x="54" y="176" class="bp-text-sub" dominant-baseline="central">Conflict -&gt; event_conflict audit</text>
+                <text x="54" y="204" class="bp-text-stamp" dominant-baseline="central">NAMESPACE &amp; TOPIC AUTHZ GATE</text>
+                <g class="bp-callout-pin" transform="translate(310,83)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- Wire 01 -> 02 -->
+              <line x1="326" y1="148" x2="378" y2="148" class="bp-wire-cl bp-flow" marker-end="url(#evt1-arr-cl)" />
+              <text x="352" y="134" class="bp-text-dim" text-anchor="middle">Append</text>
+
+              <!-- 02 Embedded SQLite WAL Store -->
+              <g data-callout="02"
+                 data-callout-title="02 · Pure-Go SQLite WAL Journal (Single Authority)"
+                 data-callout-body="One local modernc.org/sqlite v1.64.0 store (CGO_ENABLED=0) configured with PRAGMA journal_mode=WAL, synchronous=FULL, and foreign_keys=ON. Enforces fail-closed schema_incompatible checks on newer user_version or interrupted migrations, and reserves completion/cancel headroom under overloaded or disk_full thresholds."
+                 data-callout-cite="internal/store/store.go · internal/store/migrations.go"
+                 data-callout-badge="C02 · C15">
+                <rect x="380" y="70" width="296" height="156" rx="4" class="bp-box-filled" />
+                <rect x="380" y="70" width="296" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="380" y1="96" x2="676" y2="96" class="bp-line" />
+                <text x="394" y="83" class="bp-text-label" dominant-baseline="central">EMBEDDED SQLITE WAL STORE</text>
+                <text x="394" y="116" class="bp-text-mono" dominant-baseline="central">modernc.org/sqlite · CGO=0</text>
+                <text x="394" y="136" class="bp-text-sub" dominant-baseline="central">WAL · synchronous=FULL · FK=ON</text>
+                <text x="394" y="156" class="bp-text-sub" dominant-baseline="central">Monotonic seq 1..LatestSeq journal</text>
+                <text x="394" y="176" class="bp-text-sub" dominant-baseline="central">user_version fail-closed migration</text>
+                <text x="394" y="204" class="bp-text-stamp" dominant-baseline="central">401 OPS/S DURABLE · 18.66 MB</text>
+                <g class="bp-callout-pin" transform="translate(660,83)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- Wire 02 -> 03 -->
+              <line x1="676" y1="148" x2="726" y2="148" class="bp-wire-cl bp-flow" marker-end="url(#evt1-arr-cl)" />
+              <text x="701" y="134" class="bp-text-dim" text-anchor="middle">Fan-out</text>
+
+              <!-- 03 Router & Cutover Cursors -->
+              <g data-callout="03"
+                 data-callout-title="03 · Compiled Registry Router &amp; Cutover Cursors"
+                 data-callout-body="Compiles eventum.registry/v1 (eventum.compiler/v1) into per-subscription durable cursors. Version cutover (v1 -&gt; v2) pins an exact journal sequence barrier so no event falls in a gap or fires twice, while in-flight v1 instances still settle cleanly. Backfill supports dry-run (0 writes) before execution."
+                 data-callout-cite="internal/registry/compiler.go · internal/router/router.go"
+                 data-callout-badge="C03">
+                <rect x="728" y="70" width="272" height="156" rx="4" class="bp-box-filled" />
+                <rect x="728" y="70" width="272" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="728" y1="96" x2="1000" y2="96" class="bp-line" />
+                <text x="742" y="83" class="bp-text-label" dominant-baseline="central">ROUTER &amp; CUTOVER CURSORS</text>
+                <text x="742" y="116" class="bp-text-mono" dominant-baseline="central">eventum.compiler/v1 DAG</text>
+                <text x="742" y="136" class="bp-text-sub" dominant-baseline="central">v1 -&gt; v2 exact seq cutover barrier</text>
+                <text x="742" y="156" class="bp-text-sub" dominant-baseline="central">Zero gap / zero overlap fan-out</text>
+                <text x="742" y="176" class="bp-text-sub" dominant-baseline="central">Backfill --dry-run writes 0 rows</text>
+                <text x="742" y="204" class="bp-text-stamp" dominant-baseline="central">100 SUBS · PER-NS ISOLATION</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Wire 03 bottom -> 05 top & Wire 04 -> 05 -->
+              <path d="M 864 226 L 864 252 L 540 252 L 540 278" class="bp-wire-cl bp-flow" marker-end="url(#evt1-arr-cl)" />
+              <rect x="630" y="243" width="156" height="18" class="bp-box-filled" stroke="none" />
+              <text x="708" y="252" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Matched Delivery Envelopes</text>
+
+              <!-- 04 UTC Timers & Clock Rollback Guard -->
+              <g data-callout="04"
+                 data-callout-title="04 · Durable UTC Cron Timers &amp; Clock-Rollback Halt"
+                 data-callout-body="Parses UTC cron schedules with bounded misfire policies: 250 missed hourly ticks resolve to skip=0, coalesce=1 (dropped=249), or catch_up(100)=100 (dropped=150). Fires leap-day 2032-02-29T00:00:00Z at exact equality. Any backward wall-clock jump halts scheduling with clock_regression and skew telemetry rather than refiring."
+                 data-callout-cite="internal/timers/cron.go · internal/timers/misfire.go · internal/timers/scheduler.go"
+                 data-callout-badge="C05">
+                <rect x="40" y="280" width="290" height="154" rx="4" class="bp-box-filled" />
+                <rect x="40" y="280" width="290" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="40" y1="306" x2="330" y2="306" class="bp-line" />
+                <text x="54" y="293" class="bp-text-label" dominant-baseline="central">UTC TIMERS &amp; CLOCK GUARD</text>
+                <text x="54" y="326" class="bp-text-mono" dominant-baseline="central">skip | coalesce | catch_up(N)</text>
+                <text x="54" y="346" class="bp-text-sub" dominant-baseline="central">250 missed: 0 / 1 / 100 bounded</text>
+                <text x="54" y="366" class="bp-text-sub" dominant-baseline="central">Exact-equality leap-day &amp; expiry</text>
+                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">Obsolete timer gen ignored</text>
+                <text x="54" y="414" class="bp-text-stamp" dominant-baseline="central">ROLLBACK -&gt; clock_regression HALT</text>
+                <g class="bp-callout-pin" transform="translate(314,293)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- Wire 04 -> 05 -->
+              <line x1="330" y1="357" x2="380" y2="357" class="bp-wire-nc bp-flow" marker-end="url(#evt1-arr-nc)" />
+              <text x="355" y="343" class="bp-text-dim" text-anchor="middle">Ticks</text>
+
+              <!-- 05 Pure Deterministic Reducer -->
+              <g data-callout="05"
+                 data-callout-title="05 · Pure Deterministic Workflow Reducer"
+                 data-callout-body="Performs zero disk or network I/O. Isolates concurrent correlation joins (builds b42, b43, b44 never cross-join), rejects late or wrong-attempt receipts, enforces immutable WorkflowTimedOut and WorkflowCancelled terminal states, and maintains bit-exact 1..LatestSeq prefix replay parity under isolated replay."
+                 data-callout-cite="internal/reducer/reducer.go · internal/engine/replay.go"
+                 data-callout-badge="C04 · C08">
+                <rect x="382" y="280" width="318" height="154" rx="4" class="bp-box-cutaway" />
+                <rect x="382" y="280" width="318" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="382" y1="306" x2="700" y2="306" class="bp-line" />
+                <text x="396" y="293" class="bp-text-label" dominant-baseline="central">PURE DETERMINISTIC REDUCER</text>
+                <text x="396" y="326" class="bp-text-mono" dominant-baseline="central">2,518 ops/s · p50 290us · p99 1.21ms</text>
+                <text x="396" y="346" class="bp-text-sub" dominant-baseline="central">Zero I/O · exact int64 scalar replay</text>
+                <text x="396" y="366" class="bp-text-sub" dominant-baseline="central">Isolated correlation joins (b42/43/44)</text>
+                <text x="396" y="386" class="bp-text-sub" dominant-baseline="central">Terminal timeout/cancel immutable</text>
+                <text x="396" y="414" class="bp-text-stamp" dominant-baseline="central">EMITS DURABLE EFFECT INTENTS</text>
+                <g class="bp-callout-pin" transform="translate(684,293)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- Wire 05 -> 06 -->
+              <line x1="700" y1="357" x2="742" y2="357" class="bp-wire-cl bp-flow" marker-end="url(#evt1-arr-cl)" />
+              <text x="721" y="343" class="bp-text-dim" text-anchor="middle">Intents</text>
+
+              <!-- 06 Fair Quotas & Durable Outbox -->
+              <g data-callout="06"
+                 data-callout-title="06 · Fair Admission Quotas &amp; Outbox-Before-Dispatch"
+                 data-callout-body="Commits every dispatch intent to the SQLite outbox before calling any executor. Enforces active concurrency caps and UTC-midnight daily_starts budgets across restarts with round-robin fairness, exponential retry backoff to retries_exhausted dead letters, and strictly manual monotonic-generation redrive."
+                 data-callout-cite="internal/dispatch/dispatcher.go · internal/dispatch/fairness.go · internal/store/ops_effects.go"
+                 data-callout-badge="C06 · C08">
+                <rect x="744" y="280" width="256" height="154" rx="4" class="bp-box-filled" />
+                <rect x="744" y="280" width="256" height="26" rx="4" fill="url(#evt1-hatch-45)" />
+                <line x1="744" y1="306" x2="1000" y2="306" class="bp-line" />
+                <text x="758" y="293" class="bp-text-label" dominant-baseline="central">FAIR QUOTAS &amp; OUTBOX</text>
+                <text x="758" y="326" class="bp-text-mono" dominant-baseline="central">active &amp; UTC daily_starts</text>
+                <text x="758" y="346" class="bp-text-sub" dominant-baseline="central">Outbox row committed pre-send</text>
+                <text x="758" y="366" class="bp-text-sub" dominant-baseline="central">Round-robin queue across restarts</text>
+                <text x="758" y="386" class="bp-text-sub" dominant-baseline="central">Dead-letter manual redrive only</text>
+                <text x="758" y="414" class="bp-text-stamp" dominant-baseline="central">ZERO DOUBLE QUOTA CHARGE</text>
+                <g class="bp-callout-pin" transform="translate(984,293)"><circle r="10" /><text>6</text></g>
+              </g>
+
+              <!-- Fork Wires from 06 bottom -> 07 (Dispatch & Unknown Fence) -->
+              <path d="M 872 434 L 872 458 L 280 458 L 280 480" class="bp-wire-cl bp-flow" marker-end="url(#evt1-arr-cl)" />
+              <path d="M 872 458 L 760 458 L 760 480" class="bp-wire-stamp" marker-end="url(#evt1-arr-stamp)" />
+              <rect x="470" y="449" width="160" height="18" class="bp-box-filled" stroke="none" />
+              <text x="550" y="458" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Executor Dispatch &amp; Crash Fence</text>
+
+              <!-- 07A Pinned Executor Dispatch -->
+              <g data-callout="07"
+                 data-callout-title="07 · Fail-Closed Executor Adapters &amp; EffectUnknown Fence"
+                 data-callout-body="Dispatches pinned targets via adapter/nectere (verifying ExecutorCapabilities explicitly). When an adapter lacks IdempotentStart or LookupByKey (like live dag-ctl 1.25.0) and the host crashes after accept before handle save, Eventum marks the row EffectUnknown, retains its active slot, blocks redrive (dispatch_unknown), and requires verified operator resolution."
+                 data-callout-cite="adapter/nectere/adapter.go · adapter/nectere/capabilities.go · internal/engine/engine_ops.go"
+                 data-callout-badge="C07 · C12">
+                <rect x="40" y="482" width="468" height="118" rx="4" class="bp-box-filled" />
+                <line x1="40" y1="508" x2="508" y2="508" class="bp-line" />
+                <text x="54" y="495" class="bp-text-label" dominant-baseline="central">PINNED EXECUTOR ADAPTER (NECTERE / NEXUM VERIFY)</text>
+                <text x="54" y="528" class="bp-text-mono" dominant-baseline="central">Checks ExecutorCapabilities before compile &amp; dispatch</text>
+                <text x="54" y="548" class="bp-text-sub" dominant-baseline="central">Process exit never promoted to verify=accepted without ProofVerifier</text>
+                <text x="54" y="578" class="bp-text-stamp" dominant-baseline="central">CAPABILITY_MISSING FAILS CLOSED</text>
+                <g class="bp-callout-pin" transform="translate(492,495)"><circle r="10" /><text>7</text></g>
+              </g>
+
+              <!-- 08 EffectUnknown Hold Box -->
+              <g data-callout="08"
+                 data-callout-title="08 · EffectUnknown Crash Recovery Fence (C07)"
+                 data-callout-body="After SIGKILL between remote adapter accept and local handle commit: idempotent/lookup adapters deduplicate to 1 logical start; non-idempotent adapters hold the active slot in EffectUnknown, reject auto-redrive (dispatch_unknown) and stale lease epochs (stale_epoch), and reconcile only on verified receipt via eventum resolve."
+                 data-callout-cite="integration/qualification/subprocess_test.go · internal/engine/engine_ops.go"
+                 data-callout-badge="FAIL CLOSED">
+                <rect x="536" y="482" width="464" height="118" rx="4" class="bp-box-accent" />
+                <rect x="536" y="482" width="464" height="26" rx="4" fill="url(#evt1-hatch-cross)" />
+                <line x1="536" y1="508" x2="1000" y2="508" class="bp-line" />
+                <text x="550" y="495" class="bp-text-label" dominant-baseline="central">EFFECTUNKNOWN CRASH FENCE (NON-IDEMPOTENT TARGET)</text>
+                <text x="550" y="528" class="bp-text-mono" dominant-baseline="central">SIGKILL post-accept -&gt; slot retained · redrive blocked</text>
+                <text x="550" y="548" class="bp-text-sub" dominant-baseline="central">Returns dispatch_unknown · stale lease epoch -&gt; stale_epoch</text>
+                <text x="550" y="578" class="bp-text-stamp" dominant-baseline="central">RECONCILE ONLY VIA VERIFIED eventum resolve</text>
+                <g class="bp-callout-pin" transform="translate(984,495)"><circle r="10" /><text>8</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Canonical Ingress &amp; RFC 8785 JCS Deduplication</h4>
+            <p data-callout-out="body">Click any numbered assembly in the blueprint above to inspect exact source citations and invariants.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">contract/jcs.go · internal/router/ingress.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">C01 · C14</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Durable Event / Intent Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Deterministic UTC Timer Path</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Fail-Closed Crash / Authz Fence</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SINGLE-AUTHORITY ENGINE &amp; WAL PIPELINE</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-EVT-001</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · DATAFLOW</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">LOCAL V1 · 1 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Status</span><span class="bp-tb-stamp">C01–C08 PASS</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-EVT-002: Moving-Input Supersession & Two-Store Vestigium Apply -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-02" aria-labelledby="dwg02-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 02 · Evidence Maintenance &amp; Crash-Safe Apply (C09–C13)</div>
+          <h2 class="section-title" id="dwg02-h">DWG CAT-EVT-002 — Moving-Input Supersession &amp; Two-Store Vestigium Apply</h2>
+          <p class="section-lead">
+            How Eventum maintains Vestigium evidence DAGs under concurrent changes: read-only flock snapshots,
+            selective upstream-first frontier planning (<code>0.174 ms</code> on 1,000 claims), supersession fencing
+            when inputs move mid-flight, and two-store <code>postimage_observed</code> recovery across <code>SIGKILL</code>.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-evt-002" data-bp-theme="cyanotype" aria-label="DWG CAT-EVT-002 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 02</span>
+            <span class="bp-plate-title">CAT-EVT-002 · SUPERSESSION FENCING &amp; TWO-STORE APPLY</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 640" role="img" aria-label="DWG CAT-EVT-002 Moving-Input Supersession Fencing and Two-Store Vestigium Apply">
+              <defs>
+                <pattern id="evt2-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="evt2-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5" />
+                </pattern>
+                <marker id="evt2-arr-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="evt2-arr-nx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nx" />
+                </marker>
+                <marker id="evt2-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="612" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="596" class="bp-frame-inner" />
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="345" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="535" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-EVT-002 · MOVING-INPUT SUPERSESSION FENCING &amp; TWO-STORE VESTIGIUM APPLY</text>
+
+              <!-- 01 Vestigium Observer & Advisory Flock -->
+              <g data-callout="01"
+                 data-callout-title="01 · Vestigium Read-Only Observer &amp; Scheduler Lock"
+                 data-callout-body="Acquires <graph>.recheck.lock using O_NOFOLLOW + unix.Flock for short observation and commit windows only — never held across agent execution. Verified across real cross-process lock competition in both orders plus kernel lock release on child SIGKILL. Missing SchedulerLockCompat fails closed at compile time."
+                 data-callout-cite="adapter/vestigium/observe/observer.go · adapter/vestigium/observe/lock_unix.go"
+                 data-callout-badge="C13">
+                <rect x="40" y="70" width="290" height="156" rx="4" class="bp-box-filled" />
+                <rect x="40" y="70" width="290" height="26" rx="4" fill="url(#evt2-hatch-45)" />
+                <line x1="40" y1="96" x2="330" y2="96" class="bp-line" />
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">OBSERVER &amp; RECHECK.LOCK</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">&lt;graph&gt;.recheck.lock (O_NOFOLLOW)</text>
+                <text x="54" y="136" class="bp-text-sub" dominant-baseline="central">unix.Flock released on OS SIGKILL</text>
+                <text x="54" y="156" class="bp-text-sub" dominant-baseline="central">NEVER held across agent execution</text>
+                <text x="54" y="176" class="bp-text-sub" dominant-baseline="central">Safety sweep detects external edits</text>
+                <text x="54" y="204" class="bp-text-stamp" dominant-baseline="central">READ-ONLY SNAPSHOT ISOLATION</text>
+                <g class="bp-callout-pin" transform="translate(314,83)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- Wire 01 -> 02 -->
+              <line x1="330" y1="148" x2="380" y2="148" class="bp-wire-nc bp-flow" marker-end="url(#evt2-arr-nc)" />
+              <text x="355" y="134" class="bp-text-dim" text-anchor="middle">DAG</text>
+
+              <!-- 02 Selective Frontier Planner -->
+              <g data-callout="02"
+                 data-callout-title="02 · Selective Upstream-First Frontier Planner"
+                 data-callout-body="Given a Vestigium snapshot, observe.PlanOffline computes the minimal stale subgraph in 0.174 ms for a 1,000-claim 4-layer DAG (only 99/1,000 stale, 9 ready frontier nodes). Only eligible upstream frontier claims dispatch first; unrelated branches like cost r1 remain completely untouched."
+                 data-callout-cite="adapter/vestigium/observe/plan.go · internal/maintenance/planner.go"
+                 data-callout-badge="C09 · 0.174 MS">
+                <rect x="382" y="70" width="298" height="156" rx="4" class="bp-box-filled" />
+                <rect x="382" y="70" width="298" height="26" rx="4" fill="url(#evt2-hatch-45)" />
+                <line x1="382" y1="96" x2="680" y2="96" class="bp-line" />
+                <text x="396" y="83" class="bp-text-label" dominant-baseline="central">SELECTIVE FRONTIER PLANNER</text>
+                <text x="396" y="116" class="bp-text-mono" dominant-baseline="central">PlanOffline: 0.174 ms / 1k claims</text>
+                <text x="396" y="136" class="bp-text-sub" dominant-baseline="central">Upstream-first eligible frontier</text>
+                <text x="396" y="156" class="bp-text-sub" dominant-baseline="central">1/10 branch -&gt; 99 stale, 9 frontier</text>
+                <text x="396" y="176" class="bp-text-sub" dominant-baseline="central">Unrelated claims (cost r1) untouched</text>
+                <text x="396" y="204" class="bp-text-stamp" dominant-baseline="central">MANUAL/UNBOUND STAY BLOCKED</text>
+                <g class="bp-callout-pin" transform="translate(664,83)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- Wire 02 -> 03 -->
+              <line x1="680" y1="148" x2="730" y2="148" class="bp-wire-stamp" marker-end="url(#evt2-arr-stamp)" />
+              <text x="705" y="134" class="bp-text-dim" text-anchor="middle">r8-&gt;r9</text>
+
+              <!-- 03 Moving-Input Supersession Fence -->
+              <g data-callout="03"
+                 data-callout-title="03 · Moving-Input Supersession Fence (moving-input)"
+                 data-callout-body="While check-compat:1 runs against source rev 8, source moves to rev 9. Eventum pins input fingerprints on every maintenance run: attempt 1 is marked superseded and its late result is refused from writing to Vestigium; check-compat:2 runs against rev 9 and unlocks check-ready once accepted."
+                 data-callout-cite="internal/maintenance/planner.go · internal/guards/evaluator.go"
+                 data-callout-badge="C09 FENCE">
+                <rect x="732" y="70" width="268" height="156" rx="4" class="bp-box-dashed" />
+                <rect x="732" y="70" width="268" height="26" rx="4" fill="url(#evt2-hatch-cross)" />
+                <line x1="732" y1="96" x2="1000" y2="96" class="bp-line" />
+                <text x="746" y="83" class="bp-text-label" dominant-baseline="central">SUPERSESSION FENCE</text>
+                <text x="746" y="116" class="bp-text-mono" dominant-baseline="central">source: r7 -&gt; r8 -&gt; r9</text>
+                <text x="746" y="136" class="bp-text-sub" dominant-baseline="central">check-compat:1 (r8) -&gt; superseded</text>
+                <text x="746" y="156" class="bp-text-sub" dominant-baseline="central">Stale output blocked from apply</text>
+                <text x="746" y="176" class="bp-text-sub" dominant-baseline="central">check-compat:2 (r9) -&gt; fresh</text>
+                <text x="746" y="204" class="bp-text-stamp" dominant-baseline="central">ZERO STALE WRITES COMMITTED</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Wire 02 bottom -> 04 top -->
+              <path d="M 530 226 L 530 252 L 260 252 L 260 278" class="bp-wire-nc bp-flow" marker-end="url(#evt2-arr-nc)" />
+              <rect x="316" y="243" width="164" height="18" class="bp-box-filled" stroke="none" />
+              <text x="398" y="252" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Verified Recheck Result (r9)</text>
+
+              <!-- 04 Two-Store Intent Before Commit -->
+              <g data-callout="04"
+                 data-callout-title="04 · Two-Store Protocol: Intent in SQLite Before Graph Write"
+                 data-callout-body="Before mutating the Vestigium JSON file under flock, Eventum persists a durable apply intent (expected preimage digest + target revision + postimage fingerprint) in its own SQLite WAL store. Missing or corrupt graph files fail closed without ever creating an empty replacement file."
+                 data-callout-cite="adapter/vestigium/apply/applier.go · internal/engine/maintenance_apply.go"
+                 data-callout-badge="C11 PHASE 1">
+                <rect x="40" y="280" width="440" height="154" rx="4" class="bp-box-filled" />
+                <rect x="40" y="280" width="440" height="26" rx="4" fill="url(#evt2-hatch-45)" />
+                <line x1="40" y1="306" x2="480" y2="306" class="bp-line" />
+                <text x="54" y="293" class="bp-text-label" dominant-baseline="central">TWO-STORE INTENT + ATOMIC GRAPH COMMIT</text>
+                <text x="54" y="326" class="bp-text-mono" dominant-baseline="central">1. SQLite intent(preimage, rev 1 -&gt; 2, postimage)</text>
+                <text x="54" y="346" class="bp-text-sub" dominant-baseline="central">2. Acquire &lt;graph&gt;.recheck.lock + verify preimage</text>
+                <text x="54" y="366" class="bp-text-sub" dominant-baseline="central">3. Atomic Vestigium JSON write + fsync -&gt; rev 2</text>
+                <text x="54" y="386" class="bp-text-sub" dominant-baseline="central">4. Record apply_committed in Eventum SQLite</text>
+                <text x="54" y="414" class="bp-text-stamp" dominant-baseline="central">MISSING / CORRUPT GRAPH NEVER OVERWRITTEN</text>
+                <g class="bp-callout-pin" transform="translate(464,293)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- Wire 04 -> 05 -->
+              <line x1="480" y1="357" x2="538" y2="357" class="bp-wire-stamp" marker-end="url(#evt2-arr-stamp)" />
+              <text x="509" y="343" class="bp-text-dim" text-anchor="middle">SIGKILL</text>
+
+              <!-- 05 SIGKILL Postimage Recovery -->
+              <g data-callout="05"
+                 data-callout-title="05 · Crash Recovery via postimage_observed (after-write)"
+                 data-callout-body="Tested with real OS SIGKILL at before_graph_commit, after_graph_commit, and after_apply_recorded on real temporary Vestigium graphs. On reopen after an after_graph_commit crash, recover.go observes the exact expected postimage at rev 2, records postimage_observed, and avoids double-increment. Conflicting external writes quarantine into apply_unknown."
+                 data-callout-cite="adapter/vestigium/apply/recover.go · integration/qualification/subprocess_test.go"
+                 data-callout-badge="C11 PHASE 2">
+                <rect x="540" y="280" width="460" height="154" rx="4" class="bp-box-cutaway" />
+                <rect x="540" y="280" width="460" height="26" rx="4" fill="url(#evt2-hatch-45)" />
+                <line x1="540" y1="306" x2="1000" y2="306" class="bp-line" />
+                <text x="554" y="293" class="bp-text-label" dominant-baseline="central">SIGKILL RECOVERY (POSTIMAGE_OBSERVED)</text>
+                <text x="554" y="326" class="bp-text-mono" dominant-baseline="central">before_graph_commit  -&gt; clean retry to rev 2</text>
+                <text x="554" y="346" class="bp-text-mono" dominant-baseline="central">after_graph_commit   -&gt; postimage_observed (rev 2)</text>
+                <text x="554" y="366" class="bp-text-mono" dominant-baseline="central">external conflict    -&gt; quarantine apply_unknown</text>
+                <text x="554" y="386" class="bp-text-sub" dominant-baseline="central">Zero double-increment · 1..LatestSeq replay match</text>
+                <text x="554" y="414" class="bp-text-stamp" dominant-baseline="central">REAL TEMP VESTIGIUM JSON VERIFIED</text>
+                <g class="bp-callout-pin" transform="translate(984,293)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- Wire 05 -> 06 -->
+              <path d="M 770 434 L 770 456 L 520 456 L 520 478" class="bp-wire-nx bp-flow" marker-end="url(#evt2-arr-nx)" />
+              <rect x="572" y="447" width="150" height="18" class="bp-box-filled" stroke="none" />
+              <text x="647" y="456" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">Freshness Rescan Signal</text>
+
+              <!-- 06 Guarded Workflows, Expiry & Revocation -->
+              <g data-callout="06"
+                 data-callout-title="06 · requires_fresh Guards, Exact Expiry &amp; Revocation Quarantine"
+                 data-callout-body="Workflows declaring requires_fresh hold in waiting, coalesce shared guard waiters onto 1 upstream repair, and re-verify evidence right before dispatch. Expiry triggers at exact equality (now &gt;= expiry). Revoked targets or ancestors quarantine downstream branches (verified on FakeClaimPort; live vestigium/v1 fails closed with capability_missing)."
+                 data-callout-cite="internal/guards/evaluator.go · integration/maintenance/maintenance_test.go"
+                 data-callout-badge="C10 · C12">
+                <rect x="40" y="480" width="960" height="122" rx="4" class="bp-box-accent" />
+                <line x1="40" y1="506" x2="1000" y2="506" class="bp-line" />
+                <text x="54" y="493" class="bp-text-label" dominant-baseline="central">REQUIRES_FRESH GUARD GATE · EXACT EXPIRY · REVOCATION QUARANTINE</text>
+                <text x="54" y="528" class="bp-text-mono" dominant-baseline="central">Guard: stale -&gt; hold waiting + coalesce waiters -&gt; 1 repair -&gt; rescan fresh -&gt; dispatch deploy</text>
+                <text x="54" y="548" class="bp-text-sub" dominant-baseline="central">Expiry: exact equality (now &gt;= expiry) arms recheck; obsolete timers ignored after fresh advance</text>
+                <text x="54" y="568" class="bp-text-sub" dominant-baseline="central">Revocation: revoked target/ancestor quarantines branch (live vestigium/v1 fails closed: capability_missing)</text>
+                <text x="54" y="590" class="bp-text-stamp" dominant-baseline="central">READ-ONLY OUTPUT DRIFT FENCED BEFORE RELEASE</text>
+                <g class="bp-callout-pin" transform="translate(984,493)"><circle r="10" /><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Vestigium Read-Only Observer &amp; Scheduler Lock</h4>
+            <p data-callout-out="body">Click any numbered assembly to inspect flock discipline, supersession fencing, and crash recovery.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">adapter/vestigium/observe/observer.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">C13</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Evidence Observe &amp; Apply Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nx"></span> Guard Rescan &amp; Fresh Release</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Supersession / SIGKILL / Quarantine Fence</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SUPERSESSION FENCING &amp; TWO-STORE APPLY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-EVT-002</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · STATE FENCE</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">LOCAL V1 · 2 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Status</span><span class="bp-tb-stamp">C09–C13 PASS</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-EVT-003: Qualification Matrix, SIGKILL Harness & M3 Telemetry  -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-03" aria-labelledby="dwg03-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 03 · Verification Architecture &amp; Measured Baselines (E17 · M3)</div>
+          <h2 class="section-title" id="dwg03-h">DWG CAT-EVT-003 — SIGKILL Crash Matrix, Fuzz/ddmin &amp; M3 Scale Rig</h2>
+          <p class="section-lead">
+            Qualification rig that proves Eventum local v1 across 20 test packages, real OS <code>SIGKILL</code>
+            subprocesses, <code>1..LatestSeq</code> isolated prefix replay, <code>264,404</code> fuzz executions,
+            <code>ddmin</code> trace shrinking, and full <code>10,000 / 100 / 1,000</code> scale baselines.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-evt-003" data-bp-theme="cyanotype" aria-label="DWG CAT-EVT-003 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 03</span>
+            <span class="bp-plate-title">CAT-EVT-003 · SIGKILL HARNESS &amp; M3 TELEMETRY</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 640" role="img" aria-label="DWG CAT-EVT-003 SIGKILL Crash Matrix, Fuzzing, and M3 Scale Telemetry">
+              <defs>
+                <pattern id="evt3-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <marker id="evt3-arr-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                </marker>
+                <marker id="evt3-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl" />
+                </marker>
+                <marker id="evt3-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="612" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="596" class="bp-frame-inner" />
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="345" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="535" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-EVT-003 · QUALIFICATION RIG: OS SIGKILL MATRIX, PREFIX REPLAY &amp; M3 SCALE TELEMETRY</text>
+
+              <!-- 01 OS SIGKILL Subprocess Crash Points -->
+              <g data-callout="01"
+                 data-callout-title="01 · Real OS SIGKILL Subprocess Crash Injection"
+                 data-callout-body="Spawns isolated subprocesses with real on-disk SQLite WAL and temporary Vestigium JSON graphs, terminating via real OS SIGKILL across 12 crash points: before/after append, cursor commit, reducer commit, after_sending_no_handle, after_accept_no_handle, before/after graph commit, after_apply_recorded, and flock contention."
+                 data-callout-cite="integration/qualification/subprocess_test.go · kill_unix.go"
+                 data-callout-badge="REAL SIGKILL">
+                <rect x="40" y="70" width="310" height="172" rx="4" class="bp-box-filled" />
+                <rect x="40" y="70" width="310" height="26" rx="4" fill="url(#evt3-hatch-45)" />
+                <line x1="40" y1="96" x2="350" y2="96" class="bp-line" />
+                <text x="54" y="83" class="bp-text-label" dominant-baseline="central">OS SIGKILL CRASH MATRIX</text>
+                <text x="54" y="116" class="bp-text-mono" dominant-baseline="central">C02: before/after append, cursor, reducer</text>
+                <text x="54" y="136" class="bp-text-mono" dominant-baseline="central">C07: after_accept_no_handle (idem/unk)</text>
+                <text x="54" y="156" class="bp-text-mono" dominant-baseline="central">C11: before/after graph_commit, apply</text>
+                <text x="54" y="176" class="bp-text-mono" dominant-baseline="central">C13: flock release on child SIGKILL</text>
+                <text x="54" y="200" class="bp-text-sub" dominant-baseline="central">Zero time.Sleep · injected clock</text>
+                <text x="54" y="224" class="bp-text-stamp" dominant-baseline="central">100% ON-DISK SQLITE + REAL FS</text>
+                <g class="bp-callout-pin" transform="translate(334,83)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- Wire 01 -> 02 -->
+              <line x1="350" y1="156" x2="394" y2="156" class="bp-wire-cl bp-flow" marker-end="url(#evt3-arr-cl)" />
+              <text x="372" y="142" class="bp-text-dim" text-anchor="middle">Verify</text>
+
+              <!-- 02 Isolated Prefix Replay -->
+              <g data-callout="02"
+                 data-callout-title="02 · 1..LatestSeq Isolated Prefix Replay Equivalence"
+                 data-callout-body="Replays every journal prefix 1..LatestSeq with all executors disabled, asserting identical eventum.trace/v1 SHA-256 digests and exact int64 scalar preservation. Any database row tamper fails replay immediately."
+                 data-callout-cite="internal/engine/replay.go · integration/qualification/conformance_test.go"
+                 data-callout-badge="DETERMINISM">
+                <rect x="396" y="70" width="294" height="172" rx="4" class="bp-box-filled" />
+                <rect x="396" y="70" width="294" height="26" rx="4" fill="url(#evt3-hatch-45)" />
+                <line x1="396" y1="96" x2="690" y2="96" class="bp-line" />
+                <text x="410" y="83" class="bp-text-label" dominant-baseline="central">ISOLATED PREFIX REPLAY</text>
+                <text x="410" y="116" class="bp-text-mono" dominant-baseline="central">For k = 1 .. LatestSeq:</text>
+                <text x="410" y="136" class="bp-text-mono" dominant-baseline="central">  digest(live[k]) == digest(replay[k])</text>
+                <text x="410" y="156" class="bp-text-sub" dominant-baseline="central">Executors disabled during replay</text>
+                <text x="410" y="176" class="bp-text-sub" dominant-baseline="central">Exact int64 scalars preserved</text>
+                <text x="410" y="200" class="bp-text-sub" dominant-baseline="central">6/6 golden traces: 0 mismatches</text>
+                <text x="410" y="224" class="bp-text-stamp" dominant-baseline="central">TAMPER DETECTION VERIFIED</text>
+                <g class="bp-callout-pin" transform="translate(674,83)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- Wire 02 -> 03 -->
+              <line x1="690" y1="156" x2="732" y2="156" class="bp-wire-fr bp-flow" marker-end="url(#evt3-arr-fr)" />
+              <text x="711" y="142" class="bp-text-dim" text-anchor="middle">Shrink</text>
+
+              <!-- 03 Fuzzing & ddmin Minimizer -->
+              <g data-callout="03"
+                 data-callout-title="03 · 6 Fuzz Targets, Randomized Schedules &amp; ddmin Shrinker"
+                 data-callout-body="264,404 fuzz executions across JCS canonicalization, event decode, cron parser, registry compiler, and reducer sequences with 0 panics. Randomized multi-seed schedules (seeds 101..404) verify active caps and zero lost inputs; delta-debugging minimizer shrinks 32-step noisy failing traces to exact 3-step reproducers."
+                 data-callout-cite="integration/qualification/fuzz_test.go · minimizer.go · randomized_test.go"
+                 data-callout-badge="264K FUZZ">
+                <rect x="734" y="70" width="266" height="172" rx="4" class="bp-box-filled" />
+                <rect x="734" y="70" width="266" height="26" rx="4" fill="url(#evt3-hatch-45)" />
+                <line x1="734" y1="96" x2="1000" y2="96" class="bp-line" />
+                <text x="748" y="83" class="bp-text-label" dominant-baseline="central">FUZZING &amp; DDMIN SHRINKER</text>
+                <text x="748" y="116" class="bp-text-mono" dominant-baseline="central">264,404 execs · 6 targets · 0 panics</text>
+                <text x="748" y="136" class="bp-text-sub" dominant-baseline="central">FuzzCanonicalizeJSON: 95,401</text>
+                <text x="748" y="156" class="bp-text-sub" dominant-baseline="central">FuzzDecodeEvent: 66,308</text>
+                <text x="748" y="176" class="bp-text-sub" dominant-baseline="central">FuzzParseCron: 60,640</text>
+                <text x="748" y="200" class="bp-text-sub" dominant-baseline="central">Seeds 101..404 (45 steps each)</text>
+                <text x="748" y="224" class="bp-text-stamp" dominant-baseline="central">DDMIN SHRINKS 32 -&gt; 3 STEPS</text>
+                <g class="bp-callout-pin" transform="translate(984,83)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- 04 M3 10k / 100 / 1k Scale Telemetry Board -->
+              <g data-callout="04"
+                 data-callout-title="04 · Reproducible M3 Scale Baseline (10,000 / 100 / 1,000)"
+                 data-callout-body="Measured single-host reference baseline in bench/scale.go on real SQLite WAL synchronous=FULL and a real 4-layer 1,000-claim Vestigium DAG: 401 ops/s durable ingest, 2,518 ops/s pure reducer (p50 290 us, p99 1.21 ms), 0.174 ms offline plan, 5.59-7.07 MiB peak heap, 18.66 MB DB+WAL, 81.8-84.1 ms cold reopen, 0 lost inputs, 0 unauthorized writes, 0 duplicate repairs."
+                 data-callout-cite="bench/scale.go · bench/bench_test.go · docs/qualification.md"
+                 data-callout-badge="M3 BASELINE">
+                <rect x="40" y="276" width="540" height="176" rx="4" class="bp-box-cutaway" />
+                <rect x="40" y="276" width="540" height="26" rx="4" fill="url(#evt3-hatch-45)" />
+                <line x1="40" y1="302" x2="580" y2="302" class="bp-line" />
+                <text x="54" y="289" class="bp-text-label" dominant-baseline="central">M3 SCALE RIG · 10,000 INPUTS · 100 SUBS · 1,000-CLAIM DAG</text>
+
+                <!-- Telemetry Grid Inside Box -->
+                <line x1="310" y1="302" x2="310" y2="418" class="bp-line-dim" />
+                <text x="54" y="324" class="bp-text-mono" dominant-baseline="central">Ingest (sync=FULL): 401 ops/s (24.9s)</text>
+                <text x="54" y="346" class="bp-text-mono" dominant-baseline="central">Pure Reducer:       2,518 ops/s</text>
+                <text x="54" y="368" class="bp-text-mono" dominant-baseline="central">Decision Lag:       p50 290us / p99 1.21ms</text>
+                <text x="54" y="390" class="bp-text-mono" dominant-baseline="central">Timer Fire Lag:     p50 3.14ms / p99 9.49ms</text>
+                <text x="54" y="410" class="bp-text-mono" dominant-baseline="central">1k-Claim Plan:      0.174 ms (99 stale)</text>
+
+                <text x="324" y="324" class="bp-text-mono" dominant-baseline="central">Peak Heap Alloc:    5.59 - 7.07 MiB</text>
+                <text x="324" y="346" class="bp-text-mono" dominant-baseline="central">SQLite DB + WAL:    14.19 + 4.47 = 18.66 MB</text>
+                <text x="324" y="368" class="bp-text-mono" dominant-baseline="central">Cold Reopen:        81.8 - 84.1 ms</text>
+                <text x="324" y="390" class="bp-text-mono" dominant-baseline="central">Max Active Cap:     16 / 16 (32-run burst)</text>
+                <text x="324" y="410" class="bp-text-mono" dominant-baseline="central">Lost / Dup / Unauth: 0 / 0 / 0</text>
+
+                <line x1="40" y1="422" x2="580" y2="422" class="bp-line-dim" />
+                <text x="54" y="438" class="bp-text-stamp" dominant-baseline="central">MEASURED REFERENCE BASELINES — NOT AN UNTESTED SLO PROMISE</text>
+                <g class="bp-callout-pin" transform="translate(564,289)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- 05 Backup, Paused Restore & Overload Headroom -->
+              <g data-callout="05"
+                 data-callout-title="05 · Consistent Backup, Paused Restore &amp; Overload Headroom"
+                 data-callout-body="Offline SQLite backup captures a consistent DB snapshot plus graph, epoch, registry, and watermark manifest. Restoring with unresolved handles starts paused and emits 0 spurious sends. Journal overload (overloaded) and low disk (disk_full) reject new ingress while preserving headroom for completion, cancel, and pause."
+                 data-callout-cite="internal/admin/backup.go · internal/admin/handover.go · internal/engine/ops_admin.go"
+                 data-callout-badge="C14 · C15">
+                <rect x="606" y="276" width="394" height="176" rx="4" class="bp-box-filled" />
+                <rect x="606" y="276" width="394" height="26" rx="4" fill="url(#evt3-hatch-45)" />
+                <line x1="606" y1="302" x2="1000" y2="302" class="bp-line" />
+                <text x="620" y="289" class="bp-text-label" dominant-baseline="central">BACKUP, PAUSED RESTORE &amp; OVERLOAD</text>
+                <text x="620" y="324" class="bp-text-mono" dominant-baseline="central">eventum backup / restore --paused</text>
+                <text x="620" y="346" class="bp-text-sub" dominant-baseline="central">Captures DB + graph + epoch + registry manifest</text>
+                <text x="620" y="368" class="bp-text-sub" dominant-baseline="central">Paused restore with active handles -&gt; 0 sends</text>
+                <text x="620" y="390" class="bp-text-sub" dominant-baseline="central">overloaded / disk_full keeps cancel/done headroom</text>
+                <text x="620" y="412" class="bp-text-sub" dominant-baseline="central">Safe watcher adoption &amp; rollback handover</text>
+                <text x="620" y="438" class="bp-text-stamp" dominant-baseline="central">BOUNDED SECRET-FREE TELEMETRY</text>
+                <g class="bp-callout-pin" transform="translate(984,289)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- 06 Least-Privilege CI & Zero-Secret Gates -->
+              <g data-callout="06"
+                 data-callout-title="06 · Least-Privilege CI Matrix &amp; Explicit Live Gaps"
+                 data-callout-body=".github/workflows/ci.yml sets permissions: {} at top level, pins actions/checkout and setup-go by full 40-hex commit SHA, and runs plan/check.py, go mod verify, gofmt, go vet (linux, depcheck, darwin, windows), -race, CGO_ENABLED=0, and fuzz+bench smoke across all 20 test packages with zero secrets."
+                 data-callout-cite=".github/workflows/ci.yml · docs/qualification.md · docs/compatibility.md"
+                 data-callout-badge="ZERO SECRETS CI">
+                <rect x="40" y="482" width="960" height="118" rx="4" class="bp-box-accent" />
+                <line x1="40" y1="508" x2="1000" y2="508" class="bp-line" />
+                <text x="54" y="495" class="bp-text-label" dominant-baseline="central">LEAST-PRIVILEGE CI (PERMISSIONS: {}) &amp; CROSS-OS VERIFICATION</text>
+                <text x="54" y="528" class="bp-text-mono" dominant-baseline="central">plan/check.py · gofmt · go vet (linux / -tags depcheck / darwin / windows) · go test -race · CGO_ENABLED=0</text>
+                <text x="54" y="548" class="bp-text-sub" dominant-baseline="central">20/20 test packages PASS · actions pinned by 40-hex SHA · GOFLAGS=-mod=readonly · zero live credentials</text>
+                <text x="54" y="578" class="bp-text-stamp" dominant-baseline="central">NO FAKE-ONLY CLAIMS · LIVE CAPABILITY GAPS FAIL CLOSED</text>
+                <g class="bp-callout-pin" transform="translate(984,495)"><circle r="10" /><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Real OS SIGKILL Subprocess Crash Injection</h4>
+            <p data-callout-out="body">Click any assembly to inspect the SIGKILL matrix, prefix replay proof, fuzzing, and M3 scale metrics.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">integration/qualification/subprocess_test.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">REAL SIGKILL</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Deterministic Verification Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Property Fuzz &amp; ddmin Shrink Path</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Hard Correctness &amp; Security Gate</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">SIGKILL MATRIX, FUZZING &amp; M3 TELEMETRY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-EVT-003</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · VERIFICATION</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">M3 (E17) · 3 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Qualification</span><span class="bp-tb-stamp">20/20 PKGS PASS</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================== -->
+    <!-- DWG CAT-EVT-004: Opt-In M4 Two-Peer Comlink Federation (E18 / C16)     -->
+    <!-- ====================================================================== -->
+    <section class="section" id="dwg-04" aria-labelledby="dwg04-h">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Blueprint Plate 04 · Opt-In M4 Preview (E18 · C16 · Disabled by Default)</div>
+          <h2 class="section-title" id="dwg04-h">DWG CAT-EVT-004 — Opt-In Two-Peer Comlink Federation Boundary</h2>
+          <p class="section-lead">
+            Strictly disabled by default (<code>Config.Enabled == false</code>) and isolated in <code>adapter/comlink</code>.
+            Preserves single home authority across isolated <code>EVF4</code> SQLite stores, Ed25519
+            <code>eventum.federation/v1</code> envelopes, disclosure scrubbing, bounded multi-hop relay, separate
+            verified receipts, and manual-only epoch transfer.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-evt-004" data-bp-theme="cyanotype" aria-label="DWG CAT-EVT-004 Blueprint">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 04</span>
+            <span class="bp-plate-title">CAT-EVT-004 · OPT-IN M4 FEDERATION (DISABLED BY DEFAULT)</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 640" role="img" aria-label="DWG CAT-EVT-004 Opt-In Two-Peer Comlink Federation Boundary">
+              <defs>
+                <pattern id="evt4-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="evt4-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.5" />
+                </pattern>
+                <marker id="evt4-arr-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl" />
+                </marker>
+                <marker id="evt4-arr-nx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nx" />
+                </marker>
+                <marker id="evt4-arr-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="612" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="596" class="bp-frame-inner" />
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="400" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="650" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="900" y="10" class="bp-text-dimension" text-anchor="middle">4</text>
+              <text x="8" y="145" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="345" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="535" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <text x="38" y="46" class="bp-text-title">DWG CAT-EVT-004 · OPT-IN M4 TWO-PEER COMLINK FEDERATION (E18 · C16 · ENABLED=FALSE BY DEFAULT)</text>
+
+              <!-- 01 Fail-Closed Opt-In Gate Banner -->
+              <g data-callout="01"
+                 data-callout-title="01 · Fail-Closed Default Gate (Config.Enabled == false)"
+                 data-callout-body="Federation is strictly disabled in local v1 (Config.Enabled == false). Calling any active transport, forwarding, receipt-polling, remote-executor, or epoch-transfer method while disabled fails closed with unsupported / capability_missing. No production enrollment, no transparent failover, no shared database."
+                 data-callout-cite="adapter/comlink/types.go · adapter/comlink/peer.go · docs/federation.md"
+                 data-callout-badge="OPT-IN ONLY">
+                <rect x="40" y="68" width="960" height="66" rx="4" class="bp-box-dashed" />
+                <rect x="40" y="68" width="960" height="24" rx="4" fill="url(#evt4-hatch-cross)" />
+                <line x1="40" y1="92" x2="1000" y2="92" class="bp-line" />
+                <text x="54" y="80" class="bp-text-label" dominant-baseline="central">FAIL-CLOSED OPT-IN GATE · DEFAULT CONFIG.ENABLED = FALSE</text>
+                <text x="54" y="112" class="bp-text-mono" dominant-baseline="central">Disabled -&gt; returns capability_missing / unsupported · Zero multi-primary DB · Zero clock lease takeover</text>
+                <g class="bp-callout-pin" transform="translate(984,80)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- 02 Home Authority & EVF4 Outbox -->
+              <g data-callout="02"
+                 data-callout-title="02 · Home Authority &amp; Separate EVF4 SQLite Store"
+                 data-callout-body="Home owns sole authority over workflow state, join advancement, concurrency/daily budgets, and Vestigium evidence acceptance. Persists signed outbound frames in its own SQLite WAL store (ApplicationID 0x45564634 EVF4, 0700/0600, symlink rejected) inside fed_outbox before touching WireTransport."
+                 data-callout-cite="adapter/comlink/store.go · adapter/comlink/peer.go"
+                 data-callout-badge="HOME AUTHORITY">
+                <rect x="40" y="160" width="286" height="170" rx="4" class="bp-box-filled" />
+                <rect x="40" y="160" width="286" height="26" rx="4" fill="url(#evt4-hatch-45)" />
+                <line x1="40" y1="186" x2="326" y2="186" class="bp-line" />
+                <text x="54" y="173" class="bp-text-label" dominant-baseline="central">HOME PEER (EVF4 STORE)</text>
+                <text x="54" y="206" class="bp-text-mono" dominant-baseline="central">SQLite AppID 0x45564634</text>
+                <text x="54" y="226" class="bp-text-sub" dominant-baseline="central">Sole owner: joins, budgets, claims</text>
+                <text x="54" y="246" class="bp-text-sub" dominant-baseline="central">fed_outbox committed pre-send</text>
+                <text x="54" y="266" class="bp-text-sub" dominant-baseline="central">Contiguous per-dest dest_seq</text>
+                <text x="54" y="286" class="bp-text-sub" dominant-baseline="central">Partition -&gt; EffectUnknown hold</text>
+                <text x="54" y="314" class="bp-text-stamp" dominant-baseline="central">OUTBOX-BEFORE-SEND</text>
+                <g class="bp-callout-pin" transform="translate(310,173)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- Wire 02 -> 03 -->
+              <line x1="326" y1="245" x2="378" y2="245" class="bp-wire-cl bp-flow" marker-end="url(#evt4-arr-cl)" />
+              <text x="352" y="231" class="bp-text-dim" text-anchor="middle">JCS+Ed</text>
+
+              <!-- 03 SignedFrame & Disclosure Guard + Bounded Relay -->
+              <g data-callout="03"
+                 data-callout-title="03 · SignedFrame Envelope, Disclosure Scrub &amp; Bounded Multi-Hop Relay"
+                 data-callout-body="RFC 8785 JCS eventum.federation/v1 frame signed with Ed25519 over eventum.federation.sig/v1\x00 || canonical_json. ValidateFrameDisclosure rejects tokens, private keys, raw_graph, vestigium/v1 dumps, and foreign-audience ArtifactRefs. ForwardFrame (A-&gt;B-&gt;C) decrements hop_budget (rejects 0), attaches OriginProof, and prevents scope widening."
+                 data-callout-cite="adapter/comlink/envelope.go · adapter/comlink/wire.go · schemas/federation.v1.schema.json"
+                 data-callout-badge="ED25519 + SCRUB">
+                <rect x="380" y="160" width="296" height="170" rx="4" class="bp-box-cutaway" />
+                <rect x="380" y="160" width="296" height="26" rx="4" fill="url(#evt4-hatch-45)" />
+                <line x1="380" y1="186" x2="676" y2="186" class="bp-line" />
+                <text x="394" y="173" class="bp-text-label" dominant-baseline="central">SIGNEDFRAME + RELAY CHAIN</text>
+                <text x="394" y="206" class="bp-text-mono" dominant-baseline="central">eventum.federation/v1 (JCS)</text>
+                <text x="394" y="226" class="bp-text-sub" dominant-baseline="central">Ed25519 over domain-sep JCS bytes</text>
+                <text x="394" y="246" class="bp-text-sub" dominant-baseline="central">Blocks tokens, secrets, raw_graph</text>
+                <text x="394" y="266" class="bp-text-sub" dominant-baseline="central">hop_budget 2-&gt;1 (0 rejected)</text>
+                <text x="394" y="286" class="bp-text-sub" dominant-baseline="central">OriginProof chain + audience pin</text>
+                <text x="394" y="314" class="bp-text-stamp" dominant-baseline="central">LOCAL LINK PREVIEW · NO LIVE WIRE</text>
+                <g class="bp-callout-pin" transform="translate(660,173)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Wire 03 -> 04 -->
+              <line x1="676" y1="245" x2="726" y2="245" class="bp-wire-cl bp-flow" marker-end="url(#evt4-arr-cl)" />
+              <text x="701" y="231" class="bp-text-dim" text-anchor="middle">Verify</text>
+
+              <!-- 04 Remote Peer Inbox & Idempotent Job -->
+              <g data-callout="04"
+                 data-callout-title="04 · Remote Peer fed_inbox &amp; Single-Start Execution"
+                 data-callout-body="Destination peer verifies Ed25519 signature, AuthExpiresAt, and VerifyRelayChain before committing uniquely by (origin_peer, frame_key) to its own EVF4 fed_inbox and returning FederationAck. fed_remote_jobs keyed by effect_key guarantees 1 launch across lost acks, transient retries, and 8-way concurrent duplicate races."
+                 data-callout-cite="adapter/comlink/store.go · adapter/comlink/executor.go · integration/federation/federation_c16_test.go"
+                 data-callout-badge="INBOX DEDUP">
+                <rect x="728" y="160" width="272" height="170" rx="4" class="bp-box-filled" />
+                <rect x="728" y="160" width="272" height="26" rx="4" fill="url(#evt4-hatch-45)" />
+                <line x1="728" y1="186" x2="1000" y2="186" class="bp-line" />
+                <text x="742" y="173" class="bp-text-label" dominant-baseline="central">REMOTE PEER (EVF4 INBOX)</text>
+                <text x="742" y="206" class="bp-text-mono" dominant-baseline="central">UNIQUE(origin_peer, frame_key)</text>
+                <text x="742" y="226" class="bp-text-sub" dominant-baseline="central">Commit inbox before FederationAck</text>
+                <text x="742" y="246" class="bp-text-sub" dominant-baseline="central">fed_remote_jobs: 1 start / key</text>
+                <text x="742" y="266" class="bp-text-sub" dominant-baseline="central">8-way race -&gt; 1 job (-race PASS)</text>
+                <text x="742" y="286" class="bp-text-sub" dominant-baseline="central">Zero join/budget/claim authority</text>
+                <text x="742" y="314" class="bp-text-stamp" dominant-baseline="central">SIGNS SEPARATE RECEIPT FRAME</text>
+                <g class="bp-callout-pin" transform="translate(984,173)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- Return Path Wire 04 bottom -> 05 (Receipt) & 06 (Sync/Epoch) -->
+              <path d="M 864 330 L 864 360 L 270 360 L 270 388" class="bp-wire-nx bp-flow" marker-end="url(#evt4-arr-nx)" />
+              <path d="M 864 360 L 760 360 L 760 388" class="bp-wire-stamp" marker-end="url(#evt4-arr-stamp)" />
+              <rect x="438" y="351" width="218" height="18" class="bp-box-filled" stroke="none" />
+              <text x="547" y="360" class="bp-text-dim" text-anchor="middle" dominant-baseline="central">FederationAck != Signed Receipt</text>
+
+              <!-- 05 Transport Ack vs Verified Signed Receipt -->
+              <g data-callout="05"
+                 data-callout-title="05 · Transport Ack vs. Separate Verified Remote Receipt"
+                 data-callout-body="FederationAck confirms durable remote inbox persistence only (Home marks EffectSubmitted, never EffectAccepted). Promotion to EffectAccepted requires a separate Ed25519-signed receipt frame polled via PollReceipts and verified by Home RemoteExecutor.Verify against exact contract.Pins (including Iteration=0), RequiredLevel, completed_at, and NotAfter."
+                 data-callout-cite="adapter/comlink/executor.go · adapter/comlink/peer.go"
+                 data-callout-badge="PIN VERIFY">
+                <rect x="40" y="390" width="468" height="196" rx="4" class="bp-box-filled" />
+                <rect x="40" y="390" width="468" height="26" rx="4" fill="url(#evt4-hatch-45)" />
+                <line x1="40" y1="416" x2="508" y2="416" class="bp-line" />
+                <text x="54" y="403" class="bp-text-label" dominant-baseline="central">ACK VS VERIFIED SIGNED RECEIPT</text>
+                <text x="54" y="436" class="bp-text-mono" dominant-baseline="central">FederationAck      -&gt; EffectSubmitted (inbox only)</text>
+                <text x="54" y="456" class="bp-text-mono" dominant-baseline="central">PollReceipts()     -&gt; Ed25519 frame_kind="receipt"</text>
+                <text x="54" y="478" class="bp-text-sub" dominant-baseline="central">Verifies full contract.Pins (RunKey, EffectKey, Iteration=0)</text>
+                <text x="54" y="498" class="bp-text-sub" dominant-baseline="central">Verifies RequiredLevel, OutputDigest, UTC completed_at, NotAfter</text>
+                <text x="54" y="518" class="bp-text-sub" dominant-baseline="central">Predecessor ArtifactRefs scoped strictly to reg.Audience</text>
+                <text x="54" y="544" class="bp-text-sub" dominant-baseline="central">Only verified receipt unlocks Home join (e.g. report)</text>
+                <text x="54" y="570" class="bp-text-stamp" dominant-baseline="central">ZERO IMPLICIT ACCEPTANCE ON TRANSPORT ACK</text>
+                <g class="bp-callout-pin" transform="translate(492,403)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- 06 Contiguous Gap Sync & Manual Epoch Transfer -->
+              <g data-callout="06"
+                 data-callout-title="06 · Bounded Gap Sync &amp; Manual-Only Epoch Transfer"
+                 data-callout-body="Reordered deliveries commit to fed_inbox while holding last_contiguous_seq below any missing gap. ReconnectAndSync closes gaps and pulls receipts beyond last_receipt_seq bounded by MaxGapSpan per pass. Authority handover requires explicit operator DrainForTransfer (0 unacked rows) + TransferEpoch (NewEpoch &gt; CurrentEpoch); stale epochs fail closed with stale_epoch and clock progression never steals ownership."
+                 data-callout-cite="adapter/comlink/peer.go · adapter/comlink/store.go"
+                 data-callout-badge="MANUAL EPOCH">
+                <rect x="532" y="390" width="468" height="196" rx="4" class="bp-box-accent" />
+                <rect x="532" y="390" width="468" height="26" rx="4" fill="url(#evt4-hatch-45)" />
+                <line x1="532" y1="416" x2="1000" y2="416" class="bp-line" />
+                <text x="546" y="403" class="bp-text-label" dominant-baseline="central">GAP SYNC &amp; MANUAL EPOCH TRANSFER</text>
+                <text x="546" y="436" class="bp-text-mono" dominant-baseline="central">fed_peer_cursors: contiguous seq (no gap skip)</text>
+                <text x="546" y="456" class="bp-text-mono" dominant-baseline="central">ReconnectAndSync: bounded by MaxGapSpan / pass</text>
+                <text x="546" y="478" class="bp-text-sub" dominant-baseline="central">1. Operator DrainForTransfer (refused if unacked &gt; 0)</text>
+                <text x="546" y="498" class="bp-text-sub" dominant-baseline="central">2. Explicit TransferEpoch (NewEpoch &gt; CurrentEpoch)</text>
+                <text x="546" y="518" class="bp-text-sub" dominant-baseline="central">3. Namespace &amp; resource_id epochs reject stale_epoch</text>
+                <text x="546" y="544" class="bp-text-sub" dominant-baseline="central">1h clock advance never triggers automatic lease takeover</text>
+                <text x="546" y="570" class="bp-text-stamp" dominant-baseline="central">NO TRANSPARENT FAILOVER · AUDIT LOGGED</text>
+                <g class="bp-callout-pin" transform="translate(984,403)"><circle r="10" /><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">01 · Fail-Closed Default Gate (Config.Enabled == false)</h4>
+            <p data-callout-out="body">Click any numbered assembly to inspect the M4 two-peer federation invariants and security checklist.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite">adapter/comlink/types.go · peer.go</span>
+            <span class="bp-callout-badge" data-callout-out="badge">OPT-IN ONLY</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Signed Outbound Envelope</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nx"></span> Verified Signed Receipt Return</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Manual Epoch / Fail-Closed Gate</span>
+          <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Disabled-by-Default Boundary</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">OPT-IN M4 TWO-PEER COMLINK FEDERATION</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-EVT-004</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · PEER BOUNDARY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">M4 PREVIEW · 4 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Gate</span><span class="bp-tb-stamp">OPT-IN · DISABLED</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Explicit Live Capability Gaps & Scope Boundaries -->
+    <section class="section" id="boundaries" aria-labelledby="boundaries-title">
+      <div class="notice notice-warn">
+        <strong id="boundaries-title">Explicit Live Companion Gaps &amp; Release Discipline:</strong>
+        Eventum has not yet cut a release tag or received an independent third-party security audit, and zero live external
+        services or credentials are invoked in CI. Every unsupported companion capability fails closed explicitly rather
+        than downgrading guarantees:
+        <code>vestigium@v0.0.0-20261214010247-e5575d0e89dd</code> currently lacks live claim revocation
+        (<code>ClaimCapabilities.Revocation=false</code>, verified on <code>FakeClaimPort</code>);
+        <code>dag-ctl@1.25.0</code> lacks receiver-side <code>IdempotentStart</code>, <code>LookupByKey</code>,
+        guaranteed remote cancellation, and a public DAG-node cryptographic handoff verifier (so targets requesting
+        <code>verify: "accepted"</code> without an explicit <code>ProofVerifier</code> fail closed with
+        <code>capability_missing</code>); default adapters lack irreversible commit preconditions; and M4 two-peer
+        federation (<code>E18</code> / <code>C16</code>) runs over in-process <code>LocalLink</code> and stays disabled
+        by default until a dedicated authenticated Comlink wire transport and security review are completed.
+      </div>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+
+  <script src="./ecosystem.js" defer></script>
+</body>
+</html>

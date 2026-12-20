@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 176" width="840" height="176" fill="none" role="img" aria-label="Catena architectural stack blueprint highlighting Eventum durable orchestration over Vestigium evidence DAGs, Nectere swarms, Nexum proofs, and opt-in Comlink M4 federation.">
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; }
+  </style>
+  <defs>
+    <linearGradient id="bg-evt-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0c1d33"/>
+      <stop offset="55%" stop-color="#081220"/>
+      <stop offset="100%" stop-color="#060e1a"/>
+    </linearGradient>
+    <pattern id="grid-minor-evt-dark" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path d="M 10 0 L 0 0 0 10" stroke="#3b82f6" stroke-opacity="0.06" stroke-width="0.6"/>
+    </pattern>
+    <pattern id="grid-major-evt-dark" width="50" height="50" patternUnits="userSpaceOnUse">
+      <rect width="50" height="50" fill="url(#grid-minor-evt-dark)"/>
+      <path d="M 50 0 L 0 0 0 50" stroke="#60a5fa" stroke-opacity="0.14" stroke-width="0.85"/>
+    </pattern>
+  </defs>
+
+  <!-- Blueprint Plate & Drafting Grid (dark) -->
+  <rect width="840" height="176" rx="10" fill="url(#bg-evt-dark)"/>
+  <rect x="6" y="6" width="828" height="164" rx="7" fill="url(#grid-major-evt-dark)"/>
+  <rect x="0.75" y="0.75" width="838.5" height="174.5" rx="9.5" stroke="#1e3a5f" stroke-width="1.2"/>
+  <rect x="6" y="6" width="828" height="164" rx="7" stroke="#162b47" stroke-width="0.8"/>
+
+  <!-- Corner Registration Marks -->
+  <path d="M12 18V12h6M822 12h6v6M12 158v6h6M828 158v6h-6" stroke="#1e3a5f" stroke-width="1.1"/>
+
+  <!-- Top Drafting Header Rail -->
+  <text x="24" y="21" class="mono" fill="#94a3b8" font-size="9.5" font-weight="600" letter-spacing="0.08em" dominant-baseline="central">DWG CAT-EVT-00 · EVENTUM ORCHESTRATION</text>
+  <text x="816" y="21" text-anchor="end" class="mono" fill="#64748b" font-size="9.2" letter-spacing="0.06em" dominant-baseline="central">CATENA CORE · LOCAL V1 (C01-C15) · GO 1.26</text>
+  <line x1="24" y1="30" x2="816" y2="30" stroke="#162b47" stroke-width="0.8"/>
+
+  <!-- Flow Connectors -->
+  <line x1="184" y1="86" x2="210" y2="86" stroke="#4f8cff" stroke-width="1.9"/>
+  <path d="M206 82 L210 86 L206 90" stroke="#4f8cff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="181" cy="86" r="2.5" fill="#081220" stroke="#4f8cff" stroke-width="1.3"/>
+  <circle cx="214" cy="86" r="2.5" fill="#081220" stroke="#4f8cff" stroke-width="1.3"/>
+
+  <line x1="422" y1="86" x2="448" y2="86" stroke="#59d7b3" stroke-width="1.9"/>
+  <path d="M444 82 L448 86 L444 90" stroke="#59d7b3" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="419" cy="86" r="2.5" fill="#081220" stroke="#59d7b3" stroke-width="1.3"/>
+  <circle cx="452" cy="86" r="2.5" fill="#081220" stroke="#59d7b3" stroke-width="1.3"/>
+
+  <line x1="620" y1="86" x2="646" y2="86" stroke="#b6a4ff" stroke-width="1.9"/>
+  <path d="M642 82 L646 86 L642 90" stroke="#b6a4ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="617" cy="86" r="2.5" fill="#081220" stroke="#b6a4ff" stroke-width="1.3"/>
+  <circle cx="650" cy="86" r="2.5" fill="#081220" stroke="#b6a4ff" stroke-width="1.3"/>
+
+  <!-- Card 1: Ingress & Schedules -->
+  <rect x="24" y="38" width="157" height="94" rx="7" fill="#0f1f36" stroke="#4f8cff" stroke-opacity="0.7" stroke-width="1.3"/>
+  <line x1="24" y1="60" x2="181" y2="60" stroke="#4f8cff" stroke-opacity="0.28" stroke-width="0.9"/>
+  <text x="35" y="49" class="mono" fill="#4f8cff" font-size="8.8" font-weight="700" letter-spacing="0.06em" dominant-baseline="central">INGRESS &amp; UTC CRON</text>
+  <text x="35" y="76" class="sans" fill="#e2e8f0" font-size="14.5" font-weight="700" dominant-baseline="central">Facts &amp; Timers</text>
+  <text x="35" y="95" class="sans" fill="#94a3b8" font-size="10.8" dominant-baseline="central">JCS dedup · authz caps</text>
+  <text x="35" y="114" class="mono" fill="#64748b" font-size="9.2" dominant-baseline="central">skip/coalesce/catch_up</text>
+
+  <!-- Card 2: Eventum (Highlighted Core Controller) -->
+  <rect x="214" y="36" width="205" height="98" rx="7" fill="#112b38" stroke="#59d7b3" stroke-width="2.1"/>
+  <line x1="214" y1="59" x2="419" y2="59" stroke="#59d7b3" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="226" y="48" class="mono" fill="#59d7b3" font-size="9" font-weight="700" letter-spacing="0.06em" dominant-baseline="central">GRAPH-OF-GRAPHS CONTROLLER</text>
+  <text x="226" y="76" class="sans" fill="#f8fafc" font-size="17" font-weight="700" letter-spacing="-0.02em" dominant-baseline="central">Eventum</text>
+  <text x="226" y="96" class="sans" fill="#cbd5e1" font-size="11.2" font-weight="500" dominant-baseline="central">Journal · joins · guards · outbox</text>
+  <text x="226" y="115" class="mono" fill="#59d7b3" font-size="9.3" dominant-baseline="central">SQLite WAL · 2,518 ops/s</text>
+
+  <!-- Card 3: Vestigium -->
+  <rect x="452" y="38" width="165" height="94" rx="7" fill="#0f1f36" stroke="#fbbf24" stroke-opacity="0.75" stroke-width="1.3"/>
+  <line x1="452" y1="60" x2="617" y2="60" stroke="#fbbf24" stroke-opacity="0.3" stroke-width="0.9"/>
+  <text x="463" y="49" class="mono" fill="#fbbf24" font-size="8.8" font-weight="700" letter-spacing="0.06em" dominant-baseline="central">EVIDENCE DAG</text>
+  <text x="463" y="76" class="sans" fill="#e2e8f0" font-size="14.5" font-weight="700" dominant-baseline="central">Vestigium</text>
+  <text x="463" y="95" class="sans" fill="#94a3b8" font-size="10.8" dominant-baseline="central">Selective frontier repair</text>
+  <text x="463" y="114" class="mono" fill="#64748b" font-size="9.2" dominant-baseline="central">0.174 ms / 1k claims</text>
+
+  <!-- Card 4: Nectere & Nexum -->
+  <rect x="650" y="38" width="166" height="94" rx="7" fill="#0f1f36" stroke="#b6a4ff" stroke-opacity="0.75" stroke-width="1.3"/>
+  <line x1="650" y1="60" x2="816" y2="60" stroke="#b6a4ff" stroke-opacity="0.3" stroke-width="0.9"/>
+  <text x="661" y="49" class="mono" fill="#b6a4ff" font-size="8.8" font-weight="700" letter-spacing="0.06em" dominant-baseline="central">EXECUTION &amp; PROOFS</text>
+  <text x="661" y="76" class="sans" fill="#e2e8f0" font-size="14.5" font-weight="700" dominant-baseline="central">Nectere + Nexum</text>
+  <text x="661" y="95" class="sans" fill="#94a3b8" font-size="10.8" dominant-baseline="central">Verified handoff runs</text>
+  <text x="661" y="114" class="mono" fill="#64748b" font-size="9.2" dominant-baseline="central">Comlink M4 opt-in</text>
+
+  <!-- Highlight Pill -->
+  <rect x="249" y="137" width="135" height="14" rx="3" fill="#0b2929" stroke="#59d7b3" stroke-width="1"/>
+  <text x="316.5" y="144" text-anchor="middle" class="mono" fill="#59d7b3" font-size="7.6" font-weight="700" letter-spacing="0.07em" dominant-baseline="central">ACTIVE REPOSITORY</text>
+
+  <!-- Bottom Drafting Legend Rail -->
+  <line x1="24" y1="155" x2="816" y2="155" stroke="#162b47" stroke-width="0.7"/>
+  <text x="24" y="164" class="mono" fill="#94a3b8" font-size="8.6" letter-spacing="0.05em" dominant-baseline="central">TWO SEMANTICS: REACT ONCE PER FACT · MAINTAIN AN EVIDENCE-BACKED CONDITION</text>
+  <text x="816" y="164" text-anchor="end" class="mono" fill="#94a3b8" font-size="8.6" letter-spacing="0.04em" dominant-baseline="central">C01-C15 PASS · C16 PREVIEW · CGO_ENABLED=0</text>
+</svg>

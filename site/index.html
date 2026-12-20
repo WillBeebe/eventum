@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Eventum — Durable Orchestration for Independent Graphs</title>
+  <meta name="description" content="Eventum is Catena's local, single-authority Go controller for durable event workflows, correlation joins, UTC cron schedules, and selective Vestigium evidence maintenance.">
+  <link rel="canonical" href="https://eventum.fyi/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body data-root="." data-project="eventum" data-page="home">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <nav data-page-nav>
+      <a href="#semantics">Two Semantics</a>
+      <a href="#simulator">Trace Simulator</a>
+      <a href="#boundaries">Catena Boundaries</a>
+      <a href="#qualification">Qualification</a>
+      <a href="#guide">Agent Guide</a>
+    </nav>
+  </header>
+
+  <main id="main" class="eco-main">
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="evt-hero-grid">
+        <div>
+          <div class="evt-brand-row">
+            <img src="./logo.svg" alt="Eventum emblem" class="evt-brand-logo" width="54" height="54">
+            <div>
+              <div class="kicker">CATENA CORE · ē·ven·tum · LOCAL V1 QUALIFIED (C01–C15)</div>
+              <div class="mono" style="font-size:12px;color:var(--fg-dim);">github.com/WillBeebe/eventum · Go 1.26 · CGO_ENABLED=0</div>
+            </div>
+          </div>
+          <h1 id="hero-title">Durable orchestration for independent graphs.</h1>
+          <p class="hero-lead">
+            <strong>React once per fact</strong>, or <strong>maintain an evidence-backed condition</strong>.
+            Eventum coordinates independent Nectere graphs and Vestigium claim DAGs from one embedded SQLite WAL store — surviving crashes, duplicates, clock rollbacks, and moving inputs with zero external brokers.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#simulator">Step Through 6 Golden Traces</a>
+            <a class="btn" href="./engineering.html">Engineering Blueprints (4 Plates) &rarr;</a>
+            <a class="btn" href="https://github.com/WillBeebe/eventum">Source on GitHub</a>
+            <a class="btn" href="https://catena.fyi/eventum/">Catena Atlas</a>
+          </div>
+        </div>
+
+        <aside class="evt-metrics-card" aria-label="Measured M3 qualification metrics">
+          <div class="evt-metrics-head">
+            <span class="mono" style="font-size:11.5px;font-weight:700;letter-spacing:0.06em;color:var(--fg);">M3 QUALIFICATION BASELINE</span>
+            <span class="evt-status-tag evt-status-pass">15/15 PASS</span>
+          </div>
+          <div class="evt-kpi-grid">
+            <div class="evt-kpi">
+              <div class="evt-kpi-val is-accent">2,518 ops/s</div>
+              <div class="evt-kpi-label">Pure reducer throughput (p50 290 &micro;s · p99 1.21 ms)</div>
+            </div>
+            <div class="evt-kpi">
+              <div class="evt-kpi-val is-accent">0.174 ms</div>
+              <div class="evt-kpi-label">1,000-claim Vestigium offline revalidation plan</div>
+            </div>
+            <div class="evt-kpi">
+              <div class="evt-kpi-val">5.59 MiB</div>
+              <div class="evt-kpi-label">Peak heap · 18.66 MB WAL+DB (10k events / 100 subs)</div>
+            </div>
+            <div class="evt-kpi">
+              <div class="evt-kpi-val">264,404</div>
+              <div class="evt-kpi-label">Fuzz executions across 6 targets (0 panics)</div>
+            </div>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--fg-mute);margin-top:12px;">
+            Real OS SIGKILL crash tests · 81.8 ms cold reopen · M4 C16 federation preview opt-in (disabled by default)
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Two Operator Semantics -->
+    <section id="semantics" class="section" aria-labelledby="sem-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Core Architecture · Explicit Operator Intent</div>
+          <h2 id="sem-title" class="section-title">Two distinct semantics, declared in one registry.</h2>
+        </div>
+      </div>
+      <p style="color:var(--fg-dim);max-width:74ch;margin-top:0;">
+        Ten changes to a repository can require ten audit reports yet only one up-to-date refresh of a release assessment. An event log alone cannot infer which behavior you want, so Eventum separates both cleanly inside an operator-owned <span class="mono">eventum.registry/v1</span> contract.
+      </p>
+      <div class="evt-two-col">
+        <article class="evt-sem-card is-fact">
+          <div class="kicker" style="color:var(--cm);">SEMANTIC 01 · EVENT-DRIVEN WORKFLOWS</div>
+          <h3 class="evt-sem-title">React once per fact</h3>
+          <p class="evt-sem-body">
+            When a build is accepted, run independent analyses in parallel. When both accept for <em>that build</em>, launch the report graph once — even across restarts, duplicates, and out-of-order receipts.
+          </p>
+          <ul class="evt-sem-list">
+            <li>RFC 8785 JCS canonicalization &amp; <span class="mono">event_id</span> deduplication (<span class="mono">C01</span>).</li>
+            <li>Strict per-correlation joins with stale-attempt rejection (<span class="mono">C04</span>).</li>
+            <li>UTC cron schedules with <span class="mono">skip</span> / <span class="mono">coalesce</span> / <span class="mono">catch_up</span> misfire bounds &amp; clock-rollback halts (<span class="mono">C05</span>).</li>
+            <li>Outbox-before-dispatch &amp; bounded <span class="mono">active</span> / <span class="mono">daily_starts</span> admission quotas (<span class="mono">C06</span>–<span class="mono">C08</span>).</li>
+          </ul>
+        </article>
+
+        <article class="evt-sem-card is-cond">
+          <div class="kicker" style="color:var(--ne);">SEMANTIC 02 · EVIDENCE-MAINTAINED KNOWLEDGE</div>
+          <h3 class="evt-sem-title">Maintain a condition</h3>
+          <p class="evt-sem-body">
+            Keep a release assessment backed by current Vestigium evidence. If an upstream claim changes or expires, recheck only affected claims upstream-first — leaving unrelated claims untouched.
+          </p>
+          <ul class="evt-sem-list">
+            <li><strong>Supersession fencing:</strong> in-flight work for rev 8 is marked <span class="mono">superseded</span> (never applied) when source moves to rev 9 (<span class="mono">C09</span>).</li>
+            <li>Exact-equality expiry (<span class="mono">now &gt;= expiry</span>) &amp; fail-closed revocation quarantine (<span class="mono">C10</span>, <span class="mono">C12</span>).</li>
+            <li>Two-store crash recovery via <span class="mono">postimage_observed</span> after <span class="mono">SIGKILL</span> (<span class="mono">C11</span>).</li>
+            <li>Guarded workflows (<span class="mono">requires_fresh</span>) hold in <span class="mono">waiting</span> and re-check evidence at dispatch (<span class="mono">C12</span>).</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- Interactive 6-Scenario Trace Simulator -->
+    <section id="simulator" class="section" aria-labelledby="sim-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Interactive Conformance Trace · examples/scenarios.json</div>
+          <h2 id="sim-hd" class="section-title">Step through all six verified golden scenarios.</h2>
+        </div>
+        <a class="btn" href="./engineering.html#dwg-02">Inspect Fencing Blueprint &rarr;</a>
+      </div>
+
+      <div class="evt-sim-shell">
+        <div class="evt-sim-tabs" role="tablist" aria-label="Golden trace scenarios">
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="true" data-evt-scenario="moving-input">01 moving-input</button>
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="join">02 join</button>
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="expiry">03 expiry</button>
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="revocation">04 revocation</button>
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="after-write">05 after-write</button>
+          <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="guard">06 guard</button>
+        </div>
+
+        <div style="margin-top:14px;">
+          <h3 id="evt-sim-title" style="margin:0 0 4px;font-size:17px;">Moving-Input Supersession Fencing</h3>
+          <p id="evt-sim-sub" style="margin:0;font-size:13.5px;color:var(--fg-dim);">Source moves 7 -&gt; 8 -&gt; 9 mid-flight; stale check-compat:1 is fenced as superseded while cost stays untouched at r1.</p>
+        </div>
+
+        <div class="evt-sim-grid">
+          <div>
+            <div class="evt-dag-stage">
+              <svg class="evt-dag-svg" viewBox="0 0 560 278" role="img" aria-label="Live Vestigium evidence DAG and Eventum dispatch state">
+                <rect x="0" y="0" width="560" height="278" rx="8" fill="#07111f"/>
+                <text x="16" y="22" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10" font-weight="700" letter-spacing="0.06em">VESTIGIUM EVIDENCE DAG · GRAPH: release</text>
+                <line x1="16" y1="32" x2="544" y2="32" stroke="#1e3a5f" stroke-width="0.9"/>
+
+                <!-- Dependency edges -->
+                <path d="M126 98 L194 74" stroke="#475569" stroke-width="1.8" fill="none"/>
+                <path d="M126 112 L194 148" stroke="#475569" stroke-width="1.8" fill="none"/>
+                <path d="M312 74 L382 104" stroke="#475569" stroke-width="1.8" fill="none"/>
+                <path d="M312 148 L382 118" stroke="#475569" stroke-width="1.8" fill="none"/>
+
+                <!-- Node: source -->
+                <rect id="dag-node-source" x="18" y="78" width="108" height="54" rx="7" fill="#0d2830" stroke="#59d7b3" stroke-width="1.6"/>
+                <text x="30" y="98" fill="#f1f5f9" font-family="system-ui,sans-serif" font-size="13" font-weight="700">source</text>
+                <text id="dag-rev-source" x="114" y="98" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r8</text>
+                <text id="dag-st-source" x="30" y="118" fill="#59d7b3" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">FRESH</text>
+
+                <!-- Node: build -->
+                <rect id="dag-node-build" x="194" y="48" width="118" height="54" rx="7" fill="#2a200e" stroke="#fbbf24" stroke-width="1.6"/>
+                <text x="206" y="68" fill="#f1f5f9" font-family="system-ui,sans-serif" font-size="13" font-weight="700">build</text>
+                <text id="dag-rev-build" x="300" y="68" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
+                <text id="dag-st-build" x="206" y="88" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
+
+                <!-- Node: compat -->
+                <rect id="dag-node-compat" x="194" y="120" width="118" height="54" rx="7" fill="#2a200e" stroke="#fbbf24" stroke-width="1.6"/>
+                <text x="206" y="140" fill="#f1f5f9" font-family="system-ui,sans-serif" font-size="13" font-weight="700">compat</text>
+                <text id="dag-rev-compat" x="300" y="140" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
+                <text id="dag-st-compat" x="206" y="160" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
+
+                <!-- Node: assessment -->
+                <rect id="dag-node-assessment" x="382" y="84" width="156" height="54" rx="7" fill="#2a200e" stroke="#fbbf24" stroke-width="1.6"/>
+                <text x="394" y="104" fill="#f1f5f9" font-family="system-ui,sans-serif" font-size="13" font-weight="700">assessment</text>
+                <text id="dag-rev-assessment" x="526" y="104" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
+                <text id="dag-st-assessment" x="394" y="124" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
+
+                <!-- Independent Node: cost -->
+                <rect id="dag-node-cost" x="18" y="166" width="136" height="44" rx="7" fill="#111b2a" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3"/>
+                <text x="30" y="185" fill="#cbd5e1" font-family="system-ui,sans-serif" font-size="12.5" font-weight="700">cost</text>
+                <text id="dag-rev-cost" x="142" y="185" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
+                <text id="dag-st-cost" x="30" y="201" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" font-weight="700">UNTOUCHED</text>
+
+                <!-- Live dispatch status footer -->
+                <rect x="16" y="224" width="528" height="42" rx="6" fill="#0d1a2c" stroke="#1e3a5f" stroke-width="1"/>
+                <text id="dag-active-text" x="28" y="241" fill="#59d7b3" font-family="ui-monospace,monospace" font-size="10.2" font-weight="700">DISPATCHED / ACTIVE: check-build:1 · check-compat:1</text>
+                <text id="dag-super-text" x="28" y="257" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.8">STATE: MAINTAINING · OUTCOME: frontier_dispatched</text>
+              </svg>
+            </div>
+
+            <div class="evt-sim-controls">
+              <div class="evt-sim-btns">
+                <button type="button" class="eco-ctrl-btn" id="evt-sim-prev">&larr; Prev</button>
+                <button type="button" class="eco-ctrl-btn is-primary" id="evt-sim-next">Next Step &rarr;</button>
+                <button type="button" class="eco-ctrl-btn" id="evt-sim-play">Auto-Play</button>
+                <button type="button" class="eco-ctrl-btn" id="evt-sim-reset">Reset</button>
+              </div>
+              <span class="mono" style="font-size:11px;color:var(--fg-mute);">go run ./cmd/eventum simulate --cases examples/scenarios.json</span>
+            </div>
+
+            <div id="evt-step-detail" class="evt-step-detail" aria-live="polite"></div>
+
+            <div class="evt-digest-bar">
+              <span>Verified <span class="mono">eventum.trace/v1</span> final digest:</span>
+              <strong id="evt-sim-digest" style="color:var(--fg);">74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b</strong>
+            </div>
+          </div>
+
+          <div>
+            <div class="mono" style="font-size:11px;color:var(--fg-mute);margin-bottom:8px;letter-spacing:0.06em;">TRACE TIMELINE (CLICK ANY STEP)</div>
+            <div id="evt-step-list" class="evt-step-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Catena Boundaries -->
+    <section id="boundaries" class="section" aria-labelledby="bnd-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Catena Ecosystem Topology · Separation of Concerns</div>
+          <h2 id="bnd-hd" class="section-title">Clear authority boundaries across the Catena stack.</h2>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="eco-table">
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Owns</th>
+              <th>Explicitly Does Not Own</th>
+              <th>Link</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Eventum</strong></td>
+              <td>Durable journal, subscriptions, UTC schedules, correlation joins, quotas, outbox retries, operator history, and dispatch decisions.</td>
+              <td>Evidence truth, agent selection inside a graph, secret storage, or untrusted dynamic code.</td>
+              <td class="mono"><a href="./engineering.html">DWG CAT-EVT</a></td>
+            </tr>
+            <tr>
+              <td><strong>Vestigium</strong></td>
+              <td>Claims, revisions, dependency snapshots, expiry, provenance, revocation semantics, and topological revalidation order.</td>
+              <td>Workflow subscriptions, cron timers, retries, or dispatch queues (zero Eventum import).</td>
+              <td class="mono"><a href="https://vestigium.fyi/">vestigium.fyi</a></td>
+            </tr>
+            <tr>
+              <td><strong>Nectere</strong></td>
+              <td>Execution of registered graphs, multi-host swarms, leased workspaces, and witness reviews.</td>
+              <td>Cross-graph durable subscriptions or long-lived evidence maintenance schedules.</td>
+              <td class="mono"><a href="https://nectere.fyi/">nectere.fyi</a></td>
+            </tr>
+            <tr>
+              <td><strong>Nexum</strong></td>
+              <td>Cryptographic agreement acceptance, generation-fenced leases, Accords, and offline-verifiable handoffs.</td>
+              <td>Eternal freshness of accepted outputs or event correlation across independent graphs.</td>
+              <td class="mono"><a href="https://nexum.fyi/">nexum.fyi</a></td>
+            </tr>
+            <tr>
+              <td><strong>Comlink</strong></td>
+              <td>Encrypted peer transport for opt-in M4 federation preview envelopes (<span class="mono">eventum.federation/v1</span>, disabled by default).</td>
+              <td>Home workflow authority, shared databases, or implicit failover.</td>
+              <td class="mono"><a href="https://comlink.fyi/">comlink.fyi</a></td>
+            </tr>
+            <tr>
+              <td><strong>Memoria &amp; Cogitamus</strong></td>
+              <td>Strictly advisory, content-addressed SHA-256 count snapshots and recommendations recorded before use (zero kernel dependency).</td>
+              <td>Permissions, verification gates, or overwriting evidence.</td>
+              <td class="mono"><a href="https://fari.fyi/memoria/">memoria</a> · <a href="https://cogitamus.fyi/">cogitamus</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Qualification & Conformance Matrix -->
+    <section id="qualification" class="section" aria-labelledby="qual-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Local v1 Qualification · docs/qualification.md</div>
+          <h2 id="qual-hd" class="section-title">15/15 conformance gates passing, plus opt-in C16 preview.</h2>
+        </div>
+        <a class="btn" href="./engineering.html#dwg-03">Crash &amp; Scale Blueprint &rarr;</a>
+      </div>
+
+      <div class="evt-pills" role="group" aria-label="Filter conformance gates">
+        <button type="button" class="evt-pill is-active" aria-pressed="true" data-conf-filter="all">All (16)</button>
+        <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="durability">Durability &amp; Crash</button>
+        <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="evidence">Evidence &amp; Guards</button>
+        <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="security">Security &amp; Ops</button>
+        <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="federation">M4 Preview</button>
+      </div>
+
+      <div class="evt-conf-grid">
+        <article class="evt-conf-card" data-conf-cat="durability security">
+          <div class="evt-conf-top"><span class="evt-conf-id">C01 · Ingress Dedup</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">100 shuffled-key RFC 8785 JCS redeliveries yield 1 receipt; conflicts fail closed (<span class="mono">event_conflict</span>) with zero payload leak.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C02 · SIGKILL Journal</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Real OS <span class="mono">SIGKILL</span> subprocess crashes across append, cursor, and reducer commits recover with exact <span class="mono">1..LatestSeq</span> replay equality.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C03 · Cutover &amp; Replay</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">v1-&gt;v2 registry cutover at exact barrier; backfill dry-run writes 0 rows; isolated replay matches every prefix digest.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C04 · Correlated Joins</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Concurrent builds never cross-join; terminal failure blocks sink; stale/wrong-attempt receipts rejected.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C05 · UTC Cron &amp; Skew</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">250 missed ticks honor <span class="mono">skip</span>/<span class="mono">coalesce</span>/<span class="mono">catch_up</span>; leap day exact equality; 5m rollback halts (<span class="mono">clock_regression</span>).</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="security">
+          <div class="evt-conf-top"><span class="evt-conf-id">C06 · Quotas &amp; Fairness</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc"><span class="mono">active</span> &amp; <span class="mono">daily_starts</span> caps persist across restart and UTC midnight reset with fair round-robin resumption.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C07 · Ambiguous Starts</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Crash after adapter accept without receiver idempotency holds slot in <span class="mono">EffectUnknown</span> until verified operator <span class="mono">resolve</span>.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C08 · Dead-Letter &amp; Redrive</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Deadlines and cancels are immutable; restart never auto-redrives; confirmed redrive bumps monotonic generation.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="evidence">
+          <div class="evt-conf-top"><span class="evt-conf-id">C09 · Moving Input</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Selective frontier revalidation only; stale rev-8 completions fenced as <span class="mono">superseded</span>; unrelated claims untouched.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="evidence">
+          <div class="evt-conf-top"><span class="evt-conf-id">C10 · Exact Expiry</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Triggers at <span class="mono">now &gt;= expiry</span>; obsolete timers dropped; safety sweep detects silent external graph edits.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="durability evidence">
+          <div class="evt-conf-top"><span class="evt-conf-id">C11 · Two-Store Apply</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">OS <span class="mono">SIGKILL</span> after Vestigium JSON commit recovers via <span class="mono">postimage_observed</span> at exact rev 2 with zero double-increment.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="evidence security">
+          <div class="evt-conf-top"><span class="evt-conf-id">C12 · Guards &amp; Proofs</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Shared guard waiters coalesce onto 1 repair; forged handoff digests rejected; live revocation fails closed until supported.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="evidence security">
+          <div class="evt-conf-top"><span class="evt-conf-id">C13 · Lock Parity</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Cross-process <span class="mono">&lt;graph&gt;.recheck.lock</span> (<span class="mono">O_NOFOLLOW</span> + <span class="mono">flock</span>) contention tested in both orders + kernel release on <span class="mono">SIGKILL</span>.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="security">
+          <div class="evt-conf-top"><span class="evt-conf-id">C14 · Security &amp; Overload</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Unix <span class="mono">SO_PEERCRED</span> auth, &gt;64 KiB envelope/path-injection denial, disk/journal headroom preserving completion &amp; cancel.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="security durability">
+          <div class="evt-conf-top"><span class="evt-conf-id">C15 · Backup &amp; Restore</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
+          <p class="evt-conf-desc">Consistent offline SQLite + manifest backup; paused restore emits 0 spurious sends; incompatible schema fails closed.</p>
+        </article>
+        <article class="evt-conf-card" data-conf-cat="federation">
+          <div class="evt-conf-top"><span class="evt-conf-id">C16 · M4 Federation</span><span class="evt-status-tag evt-status-preview">OPT-IN PREVIEW</span></div>
+          <p class="evt-conf-desc">Disabled by default. Two-peer Ed25519 signed envelopes, <span class="mono">EVF4</span> outbox/inbox dedup, separate signed receipts, bounded hops &amp; manual epoch transfer.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Copyable Agent Guide -->
+    <section id="guide" class="section" aria-labelledby="guide-hd">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Agent Onboarding · site/agents.md</div>
+          <h2 id="guide-hd" class="section-title">Copy the verified Eventum brief into any agent session.</h2>
+        </div>
+        <a class="btn" href="./agents.md">Raw agents.md</a>
+      </div>
+
+      <div class="evt-brief-bar">
+        <span id="copy-status" class="mono" style="font-size:12px;color:var(--fg-dim);" aria-live="polite">Embedded directly from site/agents.md at build time.</span>
+        <button type="button" id="copy-agent-brief" class="btn btn-primary">Copy Markdown Brief</button>
+      </div>
+      <label class="sr-only" for="agent-brief-text">Eventum Agent Brief in Markdown</label>
+      <textarea id="agent-brief-text" class="evt-brief-box" readonly spellcheck="false">{{AGENT_BRIEF}}</textarea>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+
+  <script src="./ecosystem.js" defer></script>
+  <script src="./site.js" defer></script>
+</body>
+</html>
