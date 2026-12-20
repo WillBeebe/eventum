@@ -1,0 +1,162 @@
+name: Eventum Local v1 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Deny all token permissions by default; grant read-only contents per job.
+permissions: {}
+
+concurrency:
+  group: eventum-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOWORK: "off"
+  GOFLAGS: "-mod=readonly"
+
+jobs:
+  plan-and-static:
+    name: Plan, Format, Vet & Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate plan, examples, and documentation links
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 plan/check.py
+
+      - name: Verify Go module pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Check gofmt formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Files not formatted with gofmt:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Vet across target platforms and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go vet -tags depcheck ./...
+          GOOS=darwin go vet ./...
+          GOOS=windows go vet ./...
+          go build ./...
+
+  test-and-race:
+    name: Conformance, Subprocess Crash & Race Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run full test suite (C01-C15 + M3 10k/100/1k scale)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 ./...
+
+      - name: Run full race detector suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 ./...
+
+  test-cgo-disabled:
+    name: Pure Go (CGO_ENABLED=0) Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run CGO_ENABLED=0 test suite
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go test -count=1 ./...
+
+  fuzz-and-bench-smoke:
+    name: Fuzz & Benchmark Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run bounded fuzz smoke across all fuzz targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -run=^$ -fuzz=FuzzCanonicalizeJSON -fuzztime=5s ./contract/...
+          go test -count=1 -run=^$ -fuzz=FuzzDecodeEvent -fuzztime=5s ./contract/...
+          go test -count=1 -run=^$ -fuzz=FuzzParseCron -fuzztime=5s ./internal/timers/...
+          go test -count=1 -run=^$ -fuzz=FuzzEventCodecAndCanonicalization -fuzztime=5s ./integration/qualification/...
+          go test -count=1 -run=^$ -fuzz=FuzzRegistryCodecAndCompiler -fuzztime=5s ./integration/qualification/...
+          go test -count=1 -run=^$ -fuzz=FuzzReducerSequences -fuzztime=5s ./integration/qualification/...
+
+      - name: Run benchmark smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -run=^$ -bench='BenchmarkObserveAndPlan1000ClaimDAG|BenchmarkDecisionReducerThroughput' -benchtime=1x ./bench/...

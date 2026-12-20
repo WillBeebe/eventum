@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eventum.local/schemas/scenarios.v1.schema.json",
+  "title": "Eventum Conformance Scenarios v1",
+  "description": "Deterministic offline scenario suite specification (eventum.scenarios/v1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "registry", "at", "graph", "claims", "cases"],
+  "properties": {
+    "schema": { "const": "eventum.scenarios/v1" },
+    "registry": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "graph": { "$ref": "#/$defs/id" },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision", "deps", "ttl_s"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "revision": { "type": "integer", "minimum": 1 },
+          "deps": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+          "ttl_s": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "steps"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["do", "expect"],
+              "properties": {
+                "do": {
+                  "enum": [
+                    "publish",
+                    "accept",
+                    "reject",
+                    "fail",
+                    "cancel",
+                    "restart",
+                    "revise",
+                    "revoke",
+                    "sweep",
+                    "advance",
+                    "trigger_daily",
+                    "crash"
+                  ]
+                },
+                "id": { "$ref": "#/$defs/id" },
+                "run": { "type": "string", "pattern": "^[A-Za-z0-9._-]+:[1-9][0-9]*$" },
+                "claim": { "$ref": "#/$defs/id" },
+                "seconds": { "type": "integer", "minimum": 1 },
+                "crash": { "$ref": "#/$defs/id" },
+                "expect": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["starts"],
+                  "properties": {
+                    "starts": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                    "stale": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                    "quarantined": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                    "revisions": {
+                      "type": "object",
+                      "additionalProperties": { "type": "integer", "minimum": 1 }
+                    },
+                    "workflow": {
+                      "enum": [
+                        "waiting",
+                        "ready",
+                        "running",
+                        "succeeded",
+                        "failed",
+                        "blocked",
+                        "uncertain",
+                        "cancelled",
+                        "timed_out"
+                      ]
+                    },
+                    "outcome": { "$ref": "#/$defs/id" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    }
+  }
+}

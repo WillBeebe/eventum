@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eventum.local/schemas/registry.v1.schema.json",
+  "title": "Eventum Registry v1",
+  "description": "Operator-owned desired orchestration registry (eventum.registry/v1). Portable definitions contain no host paths or secrets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "namespace",
+    "targets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "eventum.registry/v1"
+    },
+    "namespace": {
+      "$ref": "#/$defs/id"
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active": { "type": "integer", "minimum": 1 },
+        "daily_starts": { "type": "integer", "minimum": 1 },
+        "root_starts": { "type": "integer", "minimum": 1 },
+        "depth": { "type": "integer", "minimum": 1 },
+        "max_steps": { "type": "integer", "minimum": 1 },
+        "max_pending_deliveries": { "type": "integer", "minimum": 1 },
+        "max_journal_bytes": { "type": "integer", "minimum": 65536 }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "pipeline", "verify"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "pipeline": { "$ref": "#/$defs/id" },
+          "verify": { "enum": ["accepted", "completed"] },
+          "adapter": { "$ref": "#/$defs/id" },
+          "content_digest": { "$ref": "#/$defs/sha256" },
+          "effect_mode": { "enum": ["read_only", "repeatable", "irreversible"] },
+          "requires_precondition": { "type": "boolean" },
+          "remote_peer": { "$ref": "#/$defs/id" }
+        }
+      }
+    },
+    "graphs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "epoch", "storage_alias"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "epoch": { "type": "integer", "minimum": 1 },
+          "storage_alias": { "$ref": "#/$defs/id" },
+          "expected_identity": { "$ref": "#/$defs/id" },
+          "allowed_writers": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/id" }
+          },
+          "sweep_interval_s": { "type": "integer", "minimum": 1 },
+          "require_revocation": { "type": "boolean" }
+        }
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "deadline_s", "steps"],
+        "oneOf": [
+          { "required": ["on"], "not": { "required": ["schedule"] } },
+          { "required": ["schedule"], "not": { "required": ["on"] } }
+        ],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "version": { "type": "integer", "minimum": 1 },
+          "deadline_s": { "type": "integer", "minimum": 1 },
+          "on": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "type"],
+            "properties": {
+              "source": { "$ref": "#/$defs/id" },
+              "type": { "$ref": "#/$defs/topic" },
+              "match": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    { "type": "string" },
+                    { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+                    { "type": "boolean" }
+                  ]
+                }
+              }
+            }
+          },
+          "schedule": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["zone"],
+            "oneOf": [
+              { "required": ["cron", "misfire"], "not": { "required": ["at"] } },
+              { "required": ["at"], "not": { "required": ["cron"] } }
+            ],
+            "properties": {
+              "cron": { "type": "string", "minLength": 9, "maxLength": 128 },
+              "at": { "$ref": "#/$defs/utcTimestamp" },
+              "zone": { "const": "UTC" },
+              "misfire": { "enum": ["skip", "coalesce", "catch_up"] },
+              "catch_up_limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+            }
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "target", "input", "after"],
+              "properties": {
+                "id": { "$ref": "#/$defs/id" },
+                "target": { "$ref": "#/$defs/id" },
+                "input": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                "after": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                "attempts": { "type": "integer", "minimum": 1 },
+                "retry_delays_s": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                "deadline_s": { "type": "integer", "minimum": 1 },
+                "optional": { "type": "boolean" },
+                "requires_fresh": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["graph", "claims", "on_stale"],
+                  "properties": {
+                    "graph": { "$ref": "#/$defs/id" },
+                    "claims": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+                    "on_stale": { "enum": ["revalidate_and_resume", "block"] },
+                    "wait_deadline_s": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          },
+          "emits": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/topic" }
+          }
+        }
+      }
+    },
+    "maintenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["graph", "claim", "target", "node", "ttl_s", "attempts", "deadline_s"],
+        "properties": {
+          "graph": { "$ref": "#/$defs/id" },
+          "claim": { "$ref": "#/$defs/id" },
+          "target": { "$ref": "#/$defs/id" },
+          "node": { "$ref": "#/$defs/id" },
+          "ttl_s": { "type": "integer", "minimum": 1 },
+          "attempts": { "type": "integer", "minimum": 1 },
+          "deadline_s": { "type": "integer", "minimum": 1 },
+          "verify": { "enum": ["accepted"] },
+          "concurrency": { "type": "integer", "minimum": 1 },
+          "retry_delays_s": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    },
+    "peers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "audience", "export_topics"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "audience": { "$ref": "#/$defs/id" },
+          "export_topics": { "type": "array", "items": { "$ref": "#/$defs/topic" } },
+          "allowed_targets": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+          "max_hops": { "type": "integer", "minimum": 1, "maximum": 16 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "topic": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    }
+  }
+}
