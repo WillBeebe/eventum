@@ -1,0 +1,55 @@
+{
+  "schema":"eventum.scenarios/v1",
+  "registry":"registry.json",
+  "at":"2030-01-01T09:00:00Z",
+  "graph":"release",
+  "claims":[
+    {"id":"source", "revision":7, "deps":[], "ttl_s":604800},
+    {"id":"build", "revision":1, "deps":["source"], "ttl_s":86400},
+    {"id":"compat", "revision":1, "deps":["source"], "ttl_s":86400},
+    {"id":"assessment", "revision":1, "deps":["build","compat"], "ttl_s":21600},
+    {"id":"cost", "revision":1, "deps":[], "ttl_s":604800}
+  ],
+  "cases":[
+    {"id":"join", "steps":[
+      {"do":"publish", "id":"b42", "expect":{"starts":["lint","test"]}},
+      {"do":"publish", "id":"b42", "expect":{"starts":[]}},
+      {"do":"accept", "run":"lint:1", "expect":{"starts":[]}},
+      {"do":"accept", "run":"lint:1", "expect":{"starts":[]}},
+      {"do":"restart", "expect":{"starts":[]}},
+      {"do":"accept", "run":"test:1", "expect":{"starts":["report"]}},
+      {"do":"accept", "run":"report:1", "expect":{"starts":[], "workflow":"succeeded"}}
+    ]},
+    {"id":"moving-input", "steps":[
+      {"do":"revise", "claim":"source", "expect":{"starts":["check-build","check-compat"], "stale":["assessment","build","compat"]}},
+      {"do":"sweep", "expect":{"starts":[]}},
+      {"do":"accept", "run":"check-build:1", "expect":{"starts":[], "stale":["assessment","compat"]}},
+      {"do":"revise", "claim":"source", "expect":{"starts":["check-build"]}},
+      {"do":"accept", "run":"check-compat:1", "expect":{"starts":["check-compat"], "outcome":"superseded"}},
+      {"do":"accept", "run":"check-compat:2", "expect":{"starts":[]}},
+      {"do":"accept", "run":"check-build:2", "expect":{"starts":["check-assessment"]}},
+      {"do":"accept", "run":"check-assessment:1", "expect":{"starts":[], "stale":[], "revisions":{"source":9,"build":3,"compat":2,"assessment":2,"cost":1}}}
+    ]},
+    {"id":"expiry", "steps":[
+      {"do":"advance", "seconds":21599, "expect":{"starts":[]}},
+      {"do":"advance", "seconds":1, "expect":{"starts":["check-assessment"], "stale":["assessment"]}},
+      {"do":"restart", "expect":{"starts":[]}},
+      {"do":"accept", "run":"check-assessment:1", "expect":{"starts":[], "stale":[], "revisions":{"assessment":2}}}
+    ]},
+    {"id":"revocation", "steps":[
+      {"do":"revoke", "claim":"source", "expect":{"starts":[], "quarantined":["assessment","build","compat","source"]}},
+      {"do":"trigger_daily", "expect":{"starts":[], "workflow":"blocked"}}
+    ]},
+    {"id":"after-write", "steps":[
+      {"do":"advance", "seconds":21600, "expect":{"starts":["check-assessment"]}},
+      {"do":"accept", "run":"check-assessment:1", "crash":"after_graph_commit", "expect":{"starts":[]}},
+      {"do":"restart", "expect":{"starts":[], "revisions":{"assessment":2}, "stale":[], "outcome":"postimage_observed"}},
+      {"do":"restart", "expect":{"starts":[], "revisions":{"assessment":2}}}
+    ]},
+    {"id":"guard", "steps":[
+      {"do":"revise", "claim":"build", "expect":{"starts":["check-assessment"]}},
+      {"do":"trigger_daily", "expect":{"starts":[], "workflow":"waiting"}},
+      {"do":"accept", "run":"check-assessment:1", "expect":{"starts":["report"], "stale":[]}}
+    ]}
+  ]
+}

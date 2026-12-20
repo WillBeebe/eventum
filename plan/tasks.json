@@ -1,0 +1,433 @@
+{
+  "schema": "eventum.work/v1",
+  "default_stop": "E17",
+  "tasks": [
+    {
+      "id": "E00",
+      "milestone": "M0",
+      "title": "Freeze contracts and compatibility baseline",
+      "needs": [],
+      "owns": [
+        "go.mod",
+        "go.sum",
+        "contract/",
+        "schemas/",
+        "docs/compatibility.md"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C01",
+        "C12",
+        "C13"
+      ],
+      "work": "Define the versioned event, registry and trace schemas, pure reducer and storage ports, executor, claim port, time and outcome types. Pin a pure-Go driver, canonicalizer and released companion versions. Document which public APIs actually exist.",
+      "done": "Examples decode strictly; invalid variants fail. Publish stable key vectors and a capability matrix separating live, fake and unavailable. No internal imports from companions."
+    },
+    {
+      "id": "E01",
+      "milestone": "M0",
+      "title": "Build deterministic fixture laboratory",
+      "needs": [
+        "E00"
+      ],
+      "owns": [
+        "internal/testkit/"
+      ],
+      "spec": "docs/conformance.md",
+      "checks": [
+        "C01",
+        "C04",
+        "C07",
+        "C11"
+      ],
+      "work": "Implement fake clock, seeded generator, scripted executor, stable handles, crash hooks and scenario interpreter using ports. Provide reusable matchers; never return expected outputs as simulated state.",
+      "done": "Test duplicate and foreign receipts, loss before handle persistence, injected restart and a deliberately wrong expected trace that fails."
+    },
+    {
+      "id": "E02",
+      "milestone": "M1",
+      "title": "Implement durable journal and migrations",
+      "needs": [
+        "E00"
+      ],
+      "owns": [
+        "internal/store/"
+      ],
+      "spec": "docs/runtime.md",
+      "checks": [
+        "C01",
+        "C02",
+        "C15"
+      ],
+      "work": "Own all schema migrations, transactional methods, application identity, constraints, consistent read and backup ports. Use unique keys and expected versions. Publish reusable store conformance tests.",
+      "done": "Reopen on disk around commits. Duplicate writes, stale epochs, disk errors and incompatible schema fail safely. No adapter calls inside transactions."
+    },
+    {
+      "id": "E03",
+      "milestone": "M1",
+      "title": "Compile registries and authorize ingress",
+      "needs": [
+        "E00"
+      ],
+      "owns": [
+        "internal/registry/",
+        "internal/authz/"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C01",
+        "C03",
+        "C14"
+      ],
+      "work": "Implement strict decoding, immutable version pins, authorization matrix, typed input mapping, alias resolution, bounded dependency and subscription cycle validation.",
+      "done": "Golden registry normalizes deterministically. Reject unknown fields, spoofed reserved topics, self-waits, missing references, policy widening and unsupported live targets."
+    },
+    {
+      "id": "E04",
+      "milestone": "M1",
+      "title": "Reduce workflows and acceptance joins",
+      "needs": [
+        "E00",
+        "E01"
+      ],
+      "owns": [
+        "internal/reducer/"
+      ],
+      "spec": "docs/runtime.md",
+      "checks": [
+        "C03",
+        "C04",
+        "C08"
+      ],
+      "work": "Implement pure transition tables, immutable terminal states, member sets, receipt pin checks, retries, cancellation and ordered decision digests.",
+      "done": "Property tests show replay equality, no cross-build joins and no successful sink from a rejected member."
+    },
+    {
+      "id": "E05",
+      "milestone": "M1",
+      "title": "Schedule durable occurrences",
+      "needs": [
+        "E00",
+        "E01"
+      ],
+      "owns": [
+        "internal/timers/"
+      ],
+      "spec": "docs/runtime.md",
+      "checks": [
+        "C05",
+        "C10"
+      ],
+      "work": "Implement UTC cron subset, deadlines, one-shot generation replacement, deterministic due ordering, clock rollback handling and misfire rules.",
+      "done": "Simulate equality, 250 missed ticks, canceled generations, leap day and rollback; no sleeps or duplicate occurrences."
+    },
+    {
+      "id": "E06",
+      "milestone": "M1",
+      "title": "Route events to durable deliveries",
+      "needs": [
+        "E02",
+        "E03"
+      ],
+      "owns": [
+        "internal/router/"
+      ],
+      "spec": "docs/runtime.md",
+      "checks": [
+        "C01",
+        "C02",
+        "C03",
+        "C14"
+      ],
+      "work": "Implement ingress receipts, exact matching, independent cursors, version cutover, fan-out transactions, bounded backfill and dead-letter storage through store ports.",
+      "done": "Kill on either side of cursor commit and repeat. No lost matches or duplicate delivery identities; late receipts remain routable."
+    },
+    {
+      "id": "E07",
+      "milestone": "M1",
+      "title": "Implement admission and fenced dispatch",
+      "needs": [
+        "E01",
+        "E02",
+        "E03",
+        "E05"
+      ],
+      "owns": [
+        "internal/dispatch/"
+      ],
+      "spec": "docs/runtime.md",
+      "checks": [
+        "C06",
+        "C07",
+        "C08",
+        "C14"
+      ],
+      "work": "Reserve capacity, fair admission and retries. Persist sending before I/O. Recover leases, inspect handles, reconcile unknowns and account for cancellation. Accept a guard port; never bypass it.",
+      "done": "Prove correct slot accounting across restarts with both idempotent and non-idempotent fakes. Unknown sends cannot be redriven automatically."
+    },
+    {
+      "id": "E08",
+      "milestone": "M1",
+      "title": "Compose local service and isolated replay",
+      "needs": [
+        "E04",
+        "E05",
+        "E06",
+        "E07"
+      ],
+      "owns": [
+        "internal/engine/",
+        "cmd/eventum/"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08"
+      ],
+      "work": "Wire local owner-only socket, startup, pause, shutdown, validate, publish, simulate, explain and isolated replay. Use registered fake targets until integration. Keep CLI surface thin.",
+      "done": "M1 demo on real SQLite passes. Trace comparison works in a separate process without changing live state or starting external programs."
+    },
+    {
+      "id": "E09",
+      "milestone": "M2",
+      "title": "Observe the evidence graph and lock ownership",
+      "needs": [
+        "E00",
+        "E01"
+      ],
+      "owns": [
+        "adapter/vestigium/observe/"
+      ],
+      "spec": "docs/vestigium.md",
+      "checks": [
+        "C09",
+        "C10",
+        "C13"
+      ],
+      "work": "Implement released Vestigium evaluation, provenance, canonical pins, revocation capability negotiation, earliest expiry and graph registration. Test scheduler lock compatibility with a pinned local watcher fixture.",
+      "done": "Plan matches offline recheck for shared cases. Lock competition is tested in both orders; planning remains read-only. Missing safety features disable activation."
+    },
+    {
+      "id": "E10",
+      "milestone": "M2",
+      "title": "Integrate Nectere and accepted evidence",
+      "needs": [
+        "E00",
+        "E01"
+      ],
+      "owns": [
+        "adapter/nectere/"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C07",
+        "C08",
+        "C12"
+      ],
+      "work": "Implement approved target resolution, safe process or supported library calls, status, cancellation, lookup capabilities and exact handoff verification. Include deterministic fixture from a supported local runtime.",
+      "done": "Reject mismatched run, node, digest and attempt. Prove unknown handling without dedup support. Record live capability gaps rather than treating completion as acceptance."
+    },
+    {
+      "id": "E11",
+      "milestone": "M2",
+      "title": "Plan selective maintenance",
+      "needs": [
+        "E05",
+        "E09"
+      ],
+      "owns": [
+        "internal/maintenance/"
+      ],
+      "spec": "docs/vestigium.md",
+      "checks": [
+        "C09",
+        "C10",
+        "C12"
+      ],
+      "work": "Compute eligible frontier from library observations, edge-triggered events, coalesced desires, blocked reasons, dirty scans, generations and negative outcomes. Share repair identity across all waiters.",
+      "done": "Diamond graph, unrelated edit, silent edit, expiry and unbound or revoked root tests pass. No immediate expired-timer loop or automatic retry after restart."
+    },
+    {
+      "id": "E12",
+      "milestone": "M2",
+      "title": "Apply evidence conditionally across stores",
+      "needs": [
+        "E02",
+        "E09",
+        "E10"
+      ],
+      "owns": [
+        "adapter/vestigium/apply/"
+      ],
+      "spec": "docs/vestigium.md",
+      "checks": [
+        "C09",
+        "C11",
+        "C12"
+      ],
+      "work": "Implement prepared intent, writer-locked precondition check, predicted postimage, known supersession, uncertain recovery and audit. Keep apply serialized with cancellation and binding retirement.",
+      "done": "Fault every boundary with a real temporary graph. No second revision on restart and no overwrite of a changed target. A missing graph stays missing."
+    },
+    {
+      "id": "E13",
+      "milestone": "M2",
+      "title": "Enforce freshness at dispatch",
+      "needs": [
+        "E07",
+        "E11",
+        "E12"
+      ],
+      "owns": [
+        "internal/guards/"
+      ],
+      "spec": "docs/vestigium.md",
+      "checks": [
+        "C09",
+        "C10",
+        "C12"
+      ],
+      "work": "Implement guarded waits and deadline wakeups, snapshot pins, direct pre-send reevaluation, quarantine and effect capability checks. Fence outputs and refuse irreversible targets without a destination precondition.",
+      "done": "Shared waiters produce one repair, revoked input blocks, and expiry after queue admission cannot authorize stale work."
+    },
+    {
+      "id": "E14",
+      "milestone": "M2",
+      "title": "Integrate maintained workflows",
+      "needs": [
+        "E08",
+        "E10",
+        "E11",
+        "E12",
+        "E13"
+      ],
+      "owns": [
+        "internal/engine/",
+        "cmd/eventum/",
+        "integration/maintenance/"
+      ],
+      "spec": "docs/vestigium.md",
+      "checks": [
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "C13"
+      ],
+      "work": "Wire graph planning, startup recovery, Nectere, maintenance, apply, guards and operator adoption into one service. Validate union of runtime and claim policy at activation.",
+      "done": "All six scenarios execute. Show ordered actions and proof refs for two source revisions, unchanged cost and post-write restart. Pin compatibility evidence."
+    },
+    {
+      "id": "E15",
+      "milestone": "M3",
+      "title": "Implement operational recovery tools",
+      "needs": [
+        "E14"
+      ],
+      "owns": [
+        "internal/admin/",
+        "cmd/eventum/",
+        "internal/engine/"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C06",
+        "C07",
+        "C08",
+        "C14",
+        "C15"
+      ],
+      "work": "Finish offline backup and restore, inspection and resolution, explicit redrive, status metrics, disk thresholds and safe watcher handover. Add operator-only permissions.",
+      "done": "Restore paused with unresolved handles; no spurious sends, forged resolution, payload logs or unbounded metric labels. Demonstrate rollback to the prior watcher."
+    },
+    {
+      "id": "E16",
+      "milestone": "M3",
+      "title": "Build crash and load qualification",
+      "needs": [
+        "E14"
+      ],
+      "owns": [
+        "integration/qualification/",
+        "bench/"
+      ],
+      "spec": "docs/conformance.md",
+      "checks": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08",
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "work": "Implement subprocess fault harness, trace replay, randomized schedules, real local store and graph contention, bounded benchmarks and convergence accounting. Supply reusable tests for administration via operator ports.",
+      "done": "Provide fixed seeds, failing-trace minimization and reproducible measurements. Report missing admin features to E15; qualify final wiring in E17."
+    },
+    {
+      "id": "E17",
+      "milestone": "M3",
+      "title": "Gate local v1",
+      "needs": [
+        "E15",
+        "E16"
+      ],
+      "owns": [
+        ".github/workflows/",
+        "docs/qualification.md"
+      ],
+      "spec": "docs/conformance.md",
+      "checks": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08",
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "work": "Run all gates against integrated code. Configure least-privilege CI with pinned dependencies, no credentials or external workloads. Record environment, unsupported paths, measurements and remaining risks.",
+      "done": "M3 evidence covers C01\u2013C15 on the merged tree. No skipped safety check or mock-only claim of live readiness. Do not tag or publish a release."
+    },
+    {
+      "id": "E18",
+      "milestone": "M4",
+      "title": "Prototype authorized peer routing",
+      "needs": [
+        "E17"
+      ],
+      "owns": [
+        "adapter/comlink/",
+        "integration/federation/",
+        "docs/federation.md"
+      ],
+      "spec": "docs/operations.md",
+      "checks": [
+        "C16"
+      ],
+      "work": "Optional only after separate authorization. Use two local peers, pinned audiences, inbox dedup, home ownership, bounded forwarding and replayable acknowledgments. No production peer enrollment.",
+      "done": "C16 and unchanged local suite pass. Report gaps before requesting integration changes; no transparent failover or remote enablement."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "eventum.registry/v1",
+  "namespace": "demo",
+  "limits": {"active": 4, "daily_starts": 100, "root_starts": 256, "depth": 16},
+  "targets": [
+    {"id":"lint", "pipeline":"lint-v1", "verify":"accepted"},
+    {"id":"test", "pipeline":"test-v1", "verify":"accepted"},
+    {"id":"report", "pipeline":"report-v1", "verify":"accepted"},
+    {"id":"check-build", "pipeline":"build-v1", "verify":"accepted"},
+    {"id":"check-compat", "pipeline":"compat-v1", "verify":"accepted"},
+    {"id":"check-assessment", "pipeline":"assess-v1", "verify":"accepted"}
+  ],
+  "graphs": [{"id":"release", "epoch":1, "storage_alias":"release-local"}],
+  "workflows": [
+    {
+      "id":"audit", "version":1, "deadline_s":1800,
+      "on":{"source":"builds", "type":"build.accepted"},
+      "steps":[
+        {"id":"lint", "target":"lint", "input":["artifact_ref"], "after":[]},
+        {"id":"test", "target":"test", "input":["artifact_ref"], "after":[]},
+        {"id":"summarize", "target":"report", "input":[], "after":["lint","test"]}
+      ]
+    },
+    {
+      "id":"daily", "version":1, "deadline_s":3600,
+      "schedule":{"cron":"0 9 * * *", "zone":"UTC", "misfire":"coalesce"},
+      "steps":[{"id":"snapshot", "target":"report", "input":[], "after":[],
+        "requires_fresh":{"graph":"release", "claims":["assessment"], "on_stale":"revalidate_and_resume"}}]
+    }
+  ],
+  "maintenance":[
+    {"graph":"release", "claim":"build", "target":"check-build", "node":"verify", "ttl_s":86400, "attempts":2, "deadline_s":900},
+    {"graph":"release", "claim":"compat", "target":"check-compat", "node":"verify", "ttl_s":86400, "attempts":2, "deadline_s":900},
+    {"graph":"release", "claim":"assessment", "target":"check-assessment", "node":"decision", "ttl_s":21600, "attempts":1, "deadline_s":1200}
+  ]
+}
