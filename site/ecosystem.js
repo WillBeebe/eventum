@@ -14,16 +14,21 @@
 
   // Serve each site independently. Navigation to sibling sites always uses the public origin.
   var PROJECTS = [
-    ['00', 'Catena', 'Collection'],
-    ['01', 'Comlink', 'Transport'],
-    ['02', 'Nexum', 'Agreements'],
-    ['03', 'Fari', 'Grammar'],
-    ['04', 'Nectere', 'Runtime']
+    ['00', 'Catena', 'Architecture', 'https://catena.fyi/', 'https://catena.fyi/engineering.html', 'catena.fyi'],
+    ['01', 'Comlink', 'Transport', 'https://comlink.fyi/', 'https://comlink.fyi/engineering.html', 'comlink.fyi'],
+    ['02', 'Nexum', 'Agreements', 'https://nexum.fyi/', 'https://nexum.fyi/engineering.html', 'nexum.fyi'],
+    ['03', 'Fari', 'Grammar', 'https://fari.fyi/', 'https://fari.fyi/engineering.html', 'fari.fyi'],
+    ['04', 'Nectere', 'Runtime', 'https://nectere.fyi/', 'https://nectere.fyi/engineering.html', 'nectere.fyi'],
+    ['05', 'Cogitamus', 'Cognition', 'https://cogitamus.fyi/', '', 'cogitamus.fyi'],
+    ['06', 'Memoria', 'Memory', 'https://fari.fyi/memoria/', '', 'fari.fyi/memoria'],
+    ['07', 'Eventum', 'Orchestration', 'https://eventum.fyi/', 'https://eventum.fyi/engineering.html', 'eventum.fyi']
   ].map(function (entry) {
     var id = entry[1].toLowerCase();
-    var home = id === document.body.dataset.project ? './index.html' : 'https://' + id + '.fyi/';
+    var isSelf = id === document.body.dataset.project;
+    var home = isSelf ? './index.html' : entry[3];
+    var eng = entry[4] ? (isSelf ? './engineering.html' : entry[4]) : '';
     return { id: id, num: entry[0], name: entry[1], dot: 'eco-dot-' + id,
-      home: home, engineering: id === document.body.dataset.project ? './engineering.html' : home + 'engineering.html', domain: id + '.fyi', version: entry[2] };
+      home: home, engineering: eng, domain: entry[5], version: entry[2] };
   });
 
   function safeGet(key, fallback) {
@@ -51,24 +56,10 @@
       .replace(/"/g, "&quot;");
   }
 
-  var EXTRA_PROJECTS = {
-    eventum: {
-      id: "eventum",
-      num: "07",
-      name: "Eventum",
-      dot: "eco-dot-nectere",
-      home: "./index.html",
-      engineering: "./engineering.html",
-      domain: "eventum.fyi",
-      version: "Orchestration"
-    }
-  };
-
   function findProject(id) {
     for (var i = 0; i < PROJECTS.length; i++) {
       if (PROJECTS[i].id === id) return PROJECTS[i];
     }
-    if (id && EXTRA_PROJECTS[id]) return EXTRA_PROJECTS[id];
     return PROJECTS[0]; /* catena */
   }
 
@@ -191,7 +182,7 @@
           '<span>' + escapeHtml(project.name) + '</span>' +
           '<span class="eco-brand-ver hide-sm">' + escapeHtml(project.version) + '</span>' +
         '</a>' +
-        '<nav class="eco-rail" aria-label="Catena ecosystem">' + railHtml + '</nav>' +
+        '<nav class="eco-rail" aria-label="Catena distributed cognitive architecture">' + railHtml + '</nav>' +
         '<div class="eco-actions">' +
           '<label class="sr-only" for="eco-bp-global-select">Blueprint theme</label>' +
           '<select id="eco-bp-global-select" class="eco-bp-select" data-eco-bp-select title="Drawing style">' +
@@ -222,15 +213,16 @@
 
   function buildFooter(container) {
     var project = findProject(document.body.dataset.project);
-    var links = PROJECTS.map(function (p) {
+    var engLinks = PROJECTS.filter(function (p) { return Boolean(p.engineering); }).map(function (p) {
       return '<a href="' + p.engineering + '">' + p.name + '</a>';
     });
     container.classList.add('eco-footer');
     container.innerHTML = '<div class="eco-ft-in"><div class="eco-ft-row">' +
-      '<nav class="eco-ft-links" aria-label="Engineering pages"><strong>Engineering</strong>' + links.join('') + '</nav>' +
-      '<div class="eco-ft-links"><a href="https://catena.fyi/#collection">Collection</a>' +
+      '<nav class="eco-ft-links" aria-label="Engineering pages"><strong>Engineering</strong>' + engLinks.join('') + '</nav>' +
+      '<div class="eco-ft-links"><a href="https://cogitamus.fyi/">Cogitamus</a><a href="https://fari.fyi/memoria/">Memoria</a>' +
+      '<a href="https://catena.fyi/#collection">Collection</a>' +
       '<a href="https://github.com/WillBeebe/' + project.id + '">Source on GitHub</a></div></div>' +
-      '<p class="eco-ft-disclaimer">Experimental software. The cryptography has not been independently audited.</p></div>';
+      '<p class="eco-ft-disclaimer">Catena distributed cognitive architecture · Experimental software. The cryptography has not been independently audited.</p></div>';
   }
 
   function copyText(text, btn) {
