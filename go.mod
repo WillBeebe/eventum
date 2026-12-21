@@ -3,7 +3,7 @@ module github.com/WillBeebe/eventum
 go 1.26.0
 
 require (
-	github.com/WillBeebe/nexum/v3 v3.5.1-0.20261220213542-3e68fc52740c
+	github.com/WillBeebe/nexum/v3 v3.7.0
 	github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.64.0
