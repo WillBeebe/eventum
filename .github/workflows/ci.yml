@@ -11,7 +11,7 @@ permissions: {}
 
 concurrency:
   group: eventum-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GOWORK: "off"
@@ -26,12 +26,12 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
       - name: Set up Go from go.mod
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -70,20 +70,120 @@ jobs:
           GOOS=windows go vet ./...
           go build ./...
 
-  test-and-race:
-    name: Conformance, Subprocess Crash & Race Tests
+      - name: Verify fuzz-smoke matrix covers exact (package, target) pairs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          lines = Path(".github/workflows/ci.yml").read_text().splitlines()
+          in_fuzz = False
+          in_include = False
+          matrix_entries = []
+          current = None
+
+          for raw in lines:
+              if not raw.strip() or raw.lstrip().startswith("#"):
+                  continue
+              indent = len(raw) - len(raw.lstrip(" "))
+              stripped = raw.strip()
+              if not in_fuzz:
+                  if indent == 2 and stripped == "fuzz-smoke:":
+                      in_fuzz = True
+                  continue
+              if indent <= 2:
+                  break
+              if not in_include:
+                  if indent == 8 and stripped == "include:":
+                      in_include = True
+                  continue
+              if indent <= 8:
+                  break
+              if stripped.startswith("- "):
+                  if current is not None:
+                      matrix_entries.append(current)
+                  current = {}
+                  stripped = stripped[2:].strip()
+              elif current is None:
+                  sys.exit(f"unexpected line inside fuzz-smoke matrix.include: {raw!r}")
+              m = re.fullmatch(r"(target|pkg):\s*(.+)", stripped)
+              if not m:
+                  sys.exit(f"unexpected matrix key/value in fuzz-smoke: {raw!r}")
+              key, val = m.group(1), m.group(2).strip().strip("'\"")
+              if key in current:
+                  sys.exit(f"duplicate key {key!r} in fuzz-smoke matrix entry")
+              current[key] = val
+
+          if current is not None:
+              matrix_entries.append(current)
+          if not matrix_entries:
+              sys.exit("no matrix entries parsed from fuzz-smoke.strategy.matrix.include")
+
+          matrix_pairs = []
+          for entry in matrix_entries:
+              if set(entry.keys()) != {"target", "pkg"}:
+                  sys.exit(f"invalid fuzz-smoke matrix entry: {entry!r}")
+              pkg_spec = entry["pkg"]
+              if "..." in pkg_spec:
+                  sys.exit(f"fuzz-smoke pkg must be an exact single package path, got {pkg_spec!r}")
+              resolved = subprocess.check_output(["go", "list", pkg_spec], text=True).splitlines()
+              if len(resolved) != 1:
+                  sys.exit(f"fuzz-smoke pkg {pkg_spec!r} resolved to {len(resolved)} packages: {resolved}")
+              matrix_pairs.append((resolved[0], entry["target"]))
+
+          if len(matrix_pairs) != len(set(matrix_pairs)):
+              sys.exit(f"duplicate (package, target) entries in fuzz-smoke matrix: {matrix_pairs}")
+
+          all_pkgs = set(subprocess.check_output(["go", "list", "./..."], text=True).splitlines())
+          if not all_pkgs:
+              sys.exit("go list ./... returned no packages")
+
+          list_out = subprocess.check_output(["go", "test", "-json", "-list", "^Fuzz", "./..."], text=True)
+          discovered_pairs = []
+          seen_pkgs = set()
+          for raw in list_out.splitlines():
+              if not raw.strip():
+                  continue
+              ev = json.loads(raw)
+              pkg = ev.get("Package")
+              if pkg:
+                  seen_pkgs.add(pkg)
+              for out_line in ev.get("Output", "").splitlines():
+                  name = out_line.strip()
+                  if name.startswith("Fuzz"):
+                      discovered_pairs.append((pkg, name))
+
+          if seen_pkgs != all_pkgs:
+              sys.exit(f"go test -list package coverage mismatch: missing={sorted(all_pkgs - seen_pkgs)}")
+          if len(discovered_pairs) != len(set(discovered_pairs)):
+              sys.exit(f"duplicate discovered fuzz targets: {discovered_pairs}")
+          if set(discovered_pairs) != set(matrix_pairs):
+              missing = sorted(set(discovered_pairs) - set(matrix_pairs))
+              extra = sorted(set(matrix_pairs) - set(discovered_pairs))
+              sys.exit(f"fuzz-smoke matrix mismatch: missing={missing}, extra={extra}")
+
+          print(f"Verified exact 1:1 parity across {len(matrix_pairs)} (package, fuzz target) pairs.")
+          PY
+
+  test-unit:
+    name: Conformance, Subprocess Crash & Scale Unit Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
       - name: Set up Go from go.mod
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -94,11 +194,113 @@ jobs:
           set -euo pipefail
           go test -count=1 ./...
 
-      - name: Run full race detector suite
+  test-race:
+    name: Race Detector Suite (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: bench
+            mode: bench
+            shard_index: "0"
+            shard_total: "1"
+          - shard: core-0
+            mode: rest
+            shard_index: "0"
+            shard_total: "2"
+          - shard: core-1
+            mode: rest
+            shard_index: "1"
+            shard_total: "2"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run sharded race detector suite
         shell: bash
+        env:
+          SHARD_MODE: ${{ matrix.mode }}
+          SHARD_INDEX: ${{ matrix.shard_index }}
+          SHARD_TOTAL: ${{ matrix.shard_total }}
         run: |
           set -euo pipefail
-          go test -race -count=1 ./...
+          pkg_file="$(mktemp)"
+          rest_file="$(mktemp)"
+          trap 'rm -f "$pkg_file" "$rest_file"' EXIT
+          go list -race ./... > "$pkg_file"
+          LC_ALL=C sort -u "$pkg_file" -o "$pkg_file"
+          test -s "$pkg_file"
+          bench_pkg="github.com/WillBeebe/eventum/bench"
+          if ! grep -Fxq "$bench_pkg" "$pkg_file"; then
+            echo "Expected dedicated race package missing from go list -race: $bench_pkg" >&2
+            exit 1
+          fi
+          if [ "$SHARD_MODE" = "bench" ]; then
+            echo "Running race shard bench: $bench_pkg"
+            go test -race -count=1 "$bench_pkg"
+            exit 0
+          fi
+          if [ "$SHARD_MODE" != "rest" ]; then
+            echo "Unknown shard mode: $SHARD_MODE" >&2
+            exit 1
+          fi
+          grep -Fxv "$bench_pkg" "$pkg_file" > "$rest_file"
+          mapfile -t rest_pkgs < "$rest_file"
+          if [ "${#rest_pkgs[@]}" -lt "$SHARD_TOTAL" ]; then
+            echo "Insufficient packages (${#rest_pkgs[@]}) for $SHARD_TOTAL shards" >&2
+            exit 1
+          fi
+          shard_pkgs=()
+          for i in "${!rest_pkgs[@]}"; do
+            if (( i % SHARD_TOTAL == SHARD_INDEX )); then
+              shard_pkgs+=("${rest_pkgs[$i]}")
+            fi
+          done
+          if [ "${#shard_pkgs[@]}" -eq 0 ]; then
+            echo "Empty package shard for index=${SHARD_INDEX}/${SHARD_TOTAL}" >&2
+            exit 1
+          fi
+          echo "Running race shard ${SHARD_INDEX}/${SHARD_TOTAL} across ${#shard_pkgs[@]} packages"
+          go test -race -count=1 "${shard_pkgs[@]}"
+
+  test-and-race:
+    name: Conformance, Subprocess Crash & Race Tests
+    if: always()
+    needs: [test-unit, test-race]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify unit and race suites succeeded
+        shell: bash
+        env:
+          RES_UNIT: ${{ needs.test-unit.result }}
+          RES_RACE: ${{ needs.test-race.result }}
+        run: |
+          set -euo pipefail
+          for pair in \
+            "test-unit:${RES_UNIT}" \
+            "test-race:${RES_RACE}"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ]; then
+              echo "Required job '${name}' did not succeed (result=${res})." >&2
+              exit 1
+            fi
+          done
+          echo "All unit and sharded race tests succeeded."
 
   test-cgo-disabled:
     name: Pure Go (CGO_ENABLED=0) Suite
@@ -108,12 +310,12 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
       - name: Set up Go from go.mod
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -126,37 +328,119 @@ jobs:
           set -euo pipefail
           go test -count=1 ./...
 
-  fuzz-and-bench-smoke:
-    name: Fuzz & Benchmark Smoke
+  fuzz-smoke:
+    name: Fuzz Smoke (${{ matrix.target }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: FuzzCanonicalizeJSON
+            pkg: ./contract
+          - target: FuzzDecodeEvent
+            pkg: ./contract
+          - target: FuzzParseCron
+            pkg: ./internal/timers
+          - target: FuzzEventCodecAndCanonicalization
+            pkg: ./integration/qualification
+          - target: FuzzRegistryCodecAndCompiler
+            pkg: ./integration/qualification
+          - target: FuzzReducerSequences
+            pkg: ./integration/qualification
     steps:
       - name: Check out repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
       - name: Set up Go from go.mod
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Run bounded fuzz smoke across all fuzz targets
+      - name: Run bounded fuzz smoke for target
         shell: bash
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_PKG: ${{ matrix.pkg }}
         run: |
           set -euo pipefail
-          go test -count=1 -run=^$ -fuzz=FuzzCanonicalizeJSON -fuzztime=5s ./contract/...
-          go test -count=1 -run=^$ -fuzz=FuzzDecodeEvent -fuzztime=5s ./contract/...
-          go test -count=1 -run=^$ -fuzz=FuzzParseCron -fuzztime=5s ./internal/timers/...
-          go test -count=1 -run=^$ -fuzz=FuzzEventCodecAndCanonicalization -fuzztime=5s ./integration/qualification/...
-          go test -count=1 -run=^$ -fuzz=FuzzRegistryCodecAndCompiler -fuzztime=5s ./integration/qualification/...
-          go test -count=1 -run=^$ -fuzz=FuzzReducerSequences -fuzztime=5s ./integration/qualification/...
+          pkg_file="$(mktemp)"
+          list_file="$(mktemp)"
+          trap 'rm -f "$pkg_file" "$list_file"' EXIT
+          go list "$FUZZ_PKG" > "$pkg_file"
+          mapfile -t resolved_pkgs < "$pkg_file"
+          if [ "${#resolved_pkgs[@]}" -ne 1 ]; then
+            echo "Expected single package for '$FUZZ_PKG', got ${#resolved_pkgs[@]}" >&2
+            exit 1
+          fi
+          go test -list "^${FUZZ_TARGET}\$" "$FUZZ_PKG" > "$list_file"
+          python3 - "$list_file" "$FUZZ_TARGET" <<'PY'
+          import sys
+          from pathlib import Path
+
+          target = sys.argv[2]
+          matched = [
+              line.strip()
+              for line in Path(sys.argv[1]).read_text().splitlines()
+              if line.strip().startswith("Fuzz")
+          ]
+          if matched != [target]:
+              sys.exit(f"Expected single anchored match [{target!r}], got {matched!r}")
+          PY
+          go test -count=1 -run='^$' -fuzz="^${FUZZ_TARGET}\$" -fuzztime=5s "$FUZZ_PKG"
+
+  bench-smoke:
+    name: Benchmark Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Run benchmark smoke
         shell: bash
         run: |
           set -euo pipefail
-          go test -count=1 -run=^$ -bench='BenchmarkObserveAndPlan1000ClaimDAG|BenchmarkDecisionReducerThroughput' -benchtime=1x ./bench/...
+          go test -count=1 -run='^$' -bench='BenchmarkObserveAndPlan1000ClaimDAG|BenchmarkDecisionReducerThroughput' -benchtime=1x ./bench/...
+
+  fuzz-and-bench-smoke:
+    name: Fuzz & Benchmark Smoke
+    if: always()
+    needs: [fuzz-smoke, bench-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify fuzz and benchmark smoke jobs succeeded
+        shell: bash
+        env:
+          RES_FUZZ: ${{ needs.fuzz-smoke.result }}
+          RES_BENCH: ${{ needs.bench-smoke.result }}
+        run: |
+          set -euo pipefail
+          for pair in \
+            "fuzz-smoke:${RES_FUZZ}" \
+            "bench-smoke:${RES_BENCH}"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ]; then
+              echo "Required job '${name}' did not succeed (result=${res})." >&2
+              exit 1
+            fi
+          done
+          echo "All fuzz and benchmark smoke jobs succeeded."
