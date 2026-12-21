@@ -415,25 +415,25 @@
     var stEl = qs("#dag-st-" + id);
     if (!box || !revEl || !stEl) return;
 
-    var stroke = "#59d7b3";
-    var fill = "#0d2830";
-    var badgeColor = "#59d7b3";
+    var stroke = "#7ee2b8";
+    var fill = "#1b2a25";
+    var badgeColor = "#7ee2b8";
     var label = "FRESH";
 
     if (state === "quarantined") {
-      stroke = "#f87171";
-      fill = "#2d1219";
-      badgeColor = "#fca5a5";
+      stroke = "#f05a3e";
+      fill = "#2d1714";
+      badgeColor = "#f7a190";
       label = "QUARANTINED";
     } else if (state === "stale") {
-      stroke = "#fbbf24";
-      fill = "#2a200e";
-      badgeColor = "#fcd34d";
+      stroke = "#f4c22d";
+      fill = "#2d2612";
+      badgeColor = "#f4c22d";
       label = "STALE";
     } else if (state === "untouched") {
-      stroke = "#64748b";
-      fill = "#111b2a";
-      badgeColor = "#94a3b8";
+      stroke = "#7d847e";
+      fill = "#1d2322";
+      badgeColor = "#c7c3b2";
       label = "UNTOUCHED";
     }
 
@@ -480,10 +480,10 @@
     if (supSvg) {
       if (step.superseded.length) {
         supSvg.textContent = "FENCED SUPERSEDED: " + step.superseded.join(", ") + " (not applied)";
-        supSvg.setAttribute("fill", "#fbbf24");
+        supSvg.setAttribute("fill", "#f05a3e");
       } else {
         supSvg.textContent = "STATE: " + step.wfState.toUpperCase() + " · OUTCOME: " + step.outcome;
-        supSvg.setAttribute("fill", "#94a3b8");
+        supSvg.setAttribute("fill", "#c7c3b2");
       }
     }
 
@@ -520,9 +520,9 @@
     var detailEl = qs("#evt-step-detail");
     if (detailEl) {
       detailEl.innerHTML =
-        '<div class="mono" style="font-size:11.5px;color:var(--ne);margin-bottom:4px;">STEP ' +
+        '<div class="mono" style="font-size:11.5px;font-weight:700;color:var(--cid-accent,var(--ne));margin-bottom:4px;">STEP ' +
         (currentStep + 1) + " / " + sc.steps.length + " · " + step.op + "</div>" +
-        '<div style="font-size:13.5px;color:var(--fg);line-height:1.55;">' + step.note + "</div>";
+        '<div style="font-size:13.5px;color:var(--cid-ink,var(--fg));line-height:1.55;">' + step.note + "</div>";
     }
 
     var digestEl = qs("#evt-sim-digest");

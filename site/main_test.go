@@ -73,6 +73,47 @@ func TestBuildAndVerifyRealSite(t *testing.T) {
 	if html.UnescapeString(string(m[1])) != string(briefBytes) {
 		t.Fatal("rendered textarea brief in dist/index.html does not match site/agents.md")
 	}
+
+	idxStr := string(idxBytes)
+	for _, needle := range []string{
+		`data-world="eventum"`,
+		`data-cid-mount="eventum"`,
+		`id="cid-eventum-mount"`,
+		`./identity.css`,
+		`./identity.js`,
+		`./favicon.png`,
+		`./favicon.ico`,
+	} {
+		if !strings.Contains(idxStr, needle) {
+			t.Fatalf("dist/index.html missing required identity marker %q", needle)
+		}
+	}
+
+	pngBytes, err := os.ReadFile(filepath.Join(outDir, "favicon.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		t.Fatal("dist/favicon.png does not have a valid PNG header")
+	}
+
+	icoBytes, err := os.ReadFile(filepath.Join(outDir, "favicon.ico"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(icoBytes, []byte{0x00, 0x00, 0x01, 0x00}) {
+		t.Fatal("dist/favicon.ico does not have a valid ICO header")
+	}
+
+	for _, dev := range []string{"device-dark.svg", "device-light.svg"} {
+		devBytes, err := os.ReadFile(filepath.Join(outDir, dev))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(devBytes, []byte("<svg")) {
+			t.Fatalf("dist/%s is not a valid SVG", dev)
+		}
+	}
 }
 
 func TestGuardrailsRejectUnsafeContent(t *testing.T) {

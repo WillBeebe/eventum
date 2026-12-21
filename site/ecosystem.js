@@ -54,7 +54,7 @@
   var EXTRA_PROJECTS = {
     eventum: {
       id: "eventum",
-      num: "05",
+      num: "07",
       name: "Eventum",
       dot: "eco-dot-nectere",
       home: "./index.html",

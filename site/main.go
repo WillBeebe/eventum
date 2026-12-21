@@ -25,10 +25,16 @@ var staticAssets = []string{
 	"shell.css",
 	"blueprint.css",
 	"style.css",
+	"identity.css",
 	"ecosystem.js",
 	"site.js",
+	"identity.js",
 	"logo.svg",
 	"favicon.svg",
+	"favicon.png",
+	"favicon.ico",
+	"device-dark.svg",
+	"device-light.svg",
 	"robots.txt",
 	"sitemap.xml",
 	"vercel.json",
@@ -39,6 +45,7 @@ var cssAssets = []string{
 	"shell.css",
 	"blueprint.css",
 	"style.css",
+	"identity.css",
 }
 
 var textAssets = []string{
@@ -47,10 +54,14 @@ var textAssets = []string{
 	"shell.css",
 	"blueprint.css",
 	"style.css",
+	"identity.css",
 	"ecosystem.js",
 	"site.js",
+	"identity.js",
 	"logo.svg",
 	"favicon.svg",
+	"device-dark.svg",
+	"device-light.svg",
 	"robots.txt",
 	"sitemap.xml",
 	"vercel.json",
@@ -317,7 +328,22 @@ func validateIndexHTML(rendered string) error {
 	if !strings.Contains(rendered, `data-root="."`) || !strings.Contains(rendered, `data-project="eventum"`) {
 		return errors.New(`index.html must bind data-root="." and data-project="eventum"`)
 	}
-	for _, asset := range []string{"./tokens.css", "./shell.css", "./blueprint.css", "./style.css", "./ecosystem.js", "./site.js"} {
+	if !strings.Contains(rendered, `data-world="eventum"`) || !strings.Contains(rendered, `data-cid-mount="eventum"`) {
+		return errors.New(`index.html must bind data-world="eventum" and data-cid-mount="eventum"`)
+	}
+	for _, asset := range []string{
+		"./tokens.css",
+		"./shell.css",
+		"./blueprint.css",
+		"./style.css",
+		"./identity.css",
+		"./ecosystem.js",
+		"./site.js",
+		"./identity.js",
+		"./favicon.svg",
+		"./favicon.png",
+		"./favicon.ico",
+	} {
 		if !strings.Contains(rendered, asset) {
 			return fmt.Errorf("index.html missing required asset reference %s", asset)
 		}
@@ -344,7 +370,16 @@ func validateEngineeringHTML(text string) error {
 	if !strings.Contains(text, `data-root="."`) || !strings.Contains(text, `data-project="eventum"`) {
 		return errors.New(`engineering.html must bind data-root="." and data-project="eventum"`)
 	}
-	for _, asset := range []string{"./tokens.css", "./shell.css", "./blueprint.css", "./style.css", "./ecosystem.js"} {
+	for _, asset := range []string{
+		"./tokens.css",
+		"./shell.css",
+		"./blueprint.css",
+		"./style.css",
+		"./ecosystem.js",
+		"./favicon.svg",
+		"./favicon.png",
+		"./favicon.ico",
+	} {
 		if !strings.Contains(text, asset) {
 			return fmt.Errorf("engineering.html missing production asset reference %s", asset)
 		}

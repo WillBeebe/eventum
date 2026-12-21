@@ -5,11 +5,12 @@
 <h1 align="center">Eventum</h1>
 
 <p align="center">
-  <em>ē·ven·tum</em> (Lat. “event, outcome”) — <strong>Durable orchestration for independent graphs.</strong><br />
-  React once per fact, or maintain an evidence-backed condition across restarts, crashes, and moving inputs.
+  <em>ē·ven·tum</em> (Lat. “event, outcome”) — <strong>The escapement.</strong><br />
+  Durable SQLite WAL orchestration across restarts, crashes, and moving inputs.
 </p>
 
 <p align="center">
+  <a href="https://eventum.fyi/">eventum.fyi</a> ·
   <a href="https://catena.fyi/eventum/">Catena Atlas</a> ·
   <a href="DESIGN.md">Design Spec</a> ·
   <a href="docs/runtime.md">Runtime</a> ·
@@ -27,11 +28,19 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-dark.svg" width="840" alt="Catena architectural stack blueprint highlighting Eventum durable orchestration over Vestigium evidence DAGs, Nectere swarms, Nexum proofs, and opt-in Comlink M4 federation" />
+    <img src="assets/stack-dark.svg" width="840" alt="Eventum dark header plate: The escapement — ochre industrial chronograph dial with ten teeth and signal red hand" />
   </picture>
 </p>
 
 ---
+
+> **Ten changes came in while you were away. How many jobs do you owe?**
+>
+> If you promised an audit for every change, ten.
+>
+> If you promised to keep the release assessment current, you owe one up-to-date answer.
+>
+> Now stop the process halfway through. Start it again. Eventum keeps track of which promise you made and what remains to be done.
 
 **Eventum** (`github.com/WillBeebe/eventum`) is a local, single-authority Go library and daemon (`cmd/eventum`) for coordinating independent agent graphs and evidence-backed maintenance plans without a broker, hosted service, model API key, or standing coordinator.
 
