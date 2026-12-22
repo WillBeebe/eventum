@@ -15,12 +15,12 @@
   // Serve each site independently. Navigation to sibling sites always uses the public origin.
   var PROJECTS = [
     ['00', 'Catena', 'Architecture', 'https://catena.fyi/', 'https://catena.fyi/engineering.html', 'catena.fyi'],
+    ['04', 'Nectere', 'Runtime', 'https://nectere.fyi/', 'https://nectere.fyi/engineering.html', 'nectere.fyi'],
+    ['05', 'Cogitamus', 'Cognition', 'https://cogitamus.fyi/', 'https://cogitamus.fyi/engineering.html', 'cogitamus.fyi'],
+    ['03', 'Fari', 'Grammar', 'https://fari.fyi/', 'https://fari.fyi/engineering.html', 'fari.fyi'],
     ['01', 'Comlink', 'Transport', 'https://comlink.fyi/', 'https://comlink.fyi/engineering.html', 'comlink.fyi'],
     ['02', 'Nexum', 'Agreements', 'https://nexum.fyi/', 'https://nexum.fyi/engineering.html', 'nexum.fyi'],
-    ['03', 'Fari', 'Grammar', 'https://fari.fyi/', 'https://fari.fyi/engineering.html', 'fari.fyi'],
-    ['04', 'Nectere', 'Runtime', 'https://nectere.fyi/', 'https://nectere.fyi/engineering.html', 'nectere.fyi'],
-    ['05', 'Cogitamus', 'Cognition', 'https://cogitamus.fyi/', '', 'cogitamus.fyi'],
-    ['06', 'Memoria', 'Memory', 'https://fari.fyi/memoria/', '', 'fari.fyi/memoria'],
+    ['06', 'Memoria', 'Memory', 'https://fari.fyi/memoria/', 'https://fari.fyi/memoria/engineering.html', 'fari.fyi/memoria'],
     ['07', 'Eventum', 'Orchestration', 'https://eventum.fyi/', 'https://eventum.fyi/engineering.html', 'eventum.fyi']
   ].map(function (entry) {
     var id = entry[1].toLowerCase();
@@ -219,7 +219,7 @@
     container.classList.add('eco-footer');
     container.innerHTML = '<div class="eco-ft-in"><div class="eco-ft-row">' +
       '<nav class="eco-ft-links" aria-label="Engineering pages"><strong>Engineering</strong>' + engLinks.join('') + '</nav>' +
-      '<div class="eco-ft-links"><a href="https://cogitamus.fyi/">Cogitamus</a><a href="https://fari.fyi/memoria/">Memoria</a>' +
+      '<div class="eco-ft-links"><a href="https://catena.fyi/atlas.html">Atlas</a>' +
       '<a href="https://catena.fyi/#collection">Collection</a>' +
       '<a href="https://github.com/WillBeebe/' + project.id + '">Source on GitHub</a></div></div>' +
       '<p class="eco-ft-disclaimer">Catena distributed cognitive architecture · Experimental software. The cryptography has not been independently audited.</p></div>';
