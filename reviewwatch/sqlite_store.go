@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS decision_logs (
 	evaluated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_decision_logs_swarm ON decision_logs(swarm_id);
+CREATE INDEX IF NOT EXISTS idx_decision_logs_swarm_id ON decision_logs(swarm_id, id);
 `
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return contract.WrapError(contract.ErrKindPermanent, contract.ReasonCorruptState, "init reviewwatch schema", err)
@@ -503,6 +504,79 @@ func (s *SQLiteStore) AppendDecisionLog(ctx context.Context, rec DecisionRecord)
 		return contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "append decision log", err)
 	}
 	return nil
+}
+
+// PruneDecisionLogs retains at most maxPerSwarm newest decision_logs rows per
+// swarm (deleting strictly older rows in a bounded pass) and returns the number
+// of rows removed. Passing maxPerSwarm <= 0 is a no-op.
+func (s *SQLiteStore) PruneDecisionLogs(ctx context.Context, maxPerSwarm int) (int64, error) {
+	if maxPerSwarm <= 0 {
+		return 0, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT swarm_id, COUNT(*) FROM decision_logs GROUP BY swarm_id HAVING COUNT(*) > ?`, maxPerSwarm)
+	if err != nil {
+		return 0, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "query decision_logs counts", err)
+	}
+	var overs []string
+	for rows.Next() {
+		var sid string
+		var cnt int64
+		if err := rows.Scan(&sid, &cnt); err != nil {
+			_ = rows.Close()
+			return 0, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "scan decision_logs count", err)
+		}
+		overs = append(overs, sid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "iterate decision_logs counts", err)
+	}
+	_ = rows.Close()
+
+	const pruneBatchSize = 50000
+	var totalDeleted int64
+	for _, sid := range overs {
+		var cutoffID int64
+		err := s.db.QueryRowContext(ctx,
+			`SELECT id FROM decision_logs WHERE swarm_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?`,
+			sid, maxPerSwarm-1).Scan(&cutoffID)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return totalDeleted, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "find decision_logs cutoff", err)
+		}
+		for {
+			if ctx.Err() != nil {
+				return totalDeleted, contract.WrapError(contract.ErrKindTransient, contract.ReasonDeadlineExceeded, "prune decision_logs cancelled", ctx.Err())
+			}
+			res, err := s.db.ExecContext(ctx,
+				`DELETE FROM decision_logs WHERE id IN (SELECT id FROM decision_logs WHERE swarm_id = ? AND id < ? ORDER BY id ASC LIMIT ?)`,
+				sid, cutoffID, pruneBatchSize)
+			if err != nil {
+				return totalDeleted, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "delete old decision_logs", err)
+			}
+			n, _ := res.RowsAffected()
+			if n <= 0 {
+				break
+			}
+			totalDeleted += n
+			if n < pruneBatchSize {
+				break
+			}
+		}
+	}
+	if totalDeleted >= 10000 && ctx.Err() == nil {
+		if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+			return totalDeleted, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "vacuum after pruning decision_logs", err)
+		}
+	}
+	if totalDeleted > 0 && ctx.Err() == nil {
+		if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			return totalDeleted, contract.WrapError(contract.ErrKindTransient, contract.ReasonCorruptState, "checkpoint wal after pruning decision_logs", err)
+		}
+	}
+	return totalDeleted, nil
 }
 
 func (s *SQLiteStore) ListDecisionLogs(ctx context.Context, swarmID string) ([]DecisionRecord, error) {

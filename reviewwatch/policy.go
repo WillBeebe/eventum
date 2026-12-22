@@ -301,6 +301,7 @@ func (r *Reconciler) supersedeObligation(ob *ReviewObligation, newSubj nectere.R
 }
 
 func (r *Reconciler) evaluateSlotLocked(ctx context.Context, ob *ReviewObligation, caps nectere.ReviewPortCapabilities, now time.Time, report *ReconcileReport) (DecisionRecord, error) {
+	before := captureObligationPersistSnap(ob)
 	if r.cfg.Port != nil && caps.LookupByEffectKey {
 		var (
 			intent RepairIntent
@@ -331,12 +332,9 @@ func (r *Reconciler) evaluateSlotLocked(ctx context.Context, ob *ReviewObligatio
 				return dec, recErr
 			}
 			if handled {
-				ob.LastDecision = &dec
-				ob.UpdatedAt = now
-				if err := r.cfg.Store.UpsertObligation(ctx, *ob); err != nil {
+				if err := r.persistEvaluationIfChanged(ctx, before, ob, dec, now, false); err != nil {
 					return dec, err
 				}
-				_ = r.cfg.Store.AppendDecisionLog(ctx, dec)
 				return dec, nil
 			}
 		}
@@ -414,12 +412,7 @@ func (r *Reconciler) evaluateSlotLocked(ctx context.Context, ob *ReviewObligatio
 		dec = r.handleSilentAssignment(ctx, ob, now, report)
 	}
 
-	ob.LastDecision = &dec
-	ob.UpdatedAt = now
-	if err := r.cfg.Store.UpsertObligation(ctx, *ob); err != nil {
-		return dec, err
-	}
-	if err := r.cfg.Store.AppendDecisionLog(ctx, dec); err != nil {
+	if err := r.persistEvaluationIfChanged(ctx, before, ob, dec, now, true); err != nil {
 		return dec, err
 	}
 	return dec, nil
@@ -1110,9 +1103,14 @@ func safetyHoldReasonCode(ob *ReviewObligation) contract.ReasonCode {
 }
 
 func buildAttentionRows(obs []ReviewObligation) []OperatorAttentionRow {
+	maxGenByStage := maxGenerationByTaskStage(obs)
 	var rows []OperatorAttentionRow
-	for _, ob := range obs {
+	for i := range obs {
+		ob := obs[i]
 		if ob.State != StateNeedsAttention && ob.State != StateSafetyHold && ob.State != StateIncidentOpened {
+			continue
+		}
+		if supersededByNewerGeneration(&ob, maxGenByStage) > 0 {
 			continue
 		}
 		satisfied := make([]string, 0, len(ob.Verdicts))

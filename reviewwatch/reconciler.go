@@ -344,6 +344,7 @@ func (r *Reconciler) evaluateAllObligations(ctx context.Context, scope nectere.R
 	if err != nil {
 		return report, err
 	}
+	maxGenByStage := maxGenerationByTaskStage(obs)
 	outObs := make([]ReviewObligation, 0, len(obs))
 	for i := range obs {
 		if scope.TaskName != "" && obs[i].Subject.TaskName != scope.TaskName {
@@ -351,7 +352,15 @@ func (r *Reconciler) evaluateAllObligations(ctx context.Context, scope nectere.R
 		}
 		unlock := r.lockSlot(obs[i].SlotKey)
 		obCopy := cloneObligation(obs[i])
-		dec, err := r.evaluateSlotLocked(ctx, &obCopy, caps, now, &report)
+		var (
+			dec DecisionRecord
+			err error
+		)
+		if newerGen := supersededByNewerGeneration(&obCopy, maxGenByStage); newerGen > 0 {
+			dec, err = r.evaluateSupersededByNewerGenLocked(ctx, &obCopy, newerGen, now)
+		} else {
+			dec, err = r.evaluateSlotLocked(ctx, &obCopy, caps, now, &report)
+		}
 		unlock()
 		if err != nil {
 			return report, err
