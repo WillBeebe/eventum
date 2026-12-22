@@ -1,444 +1,309 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Eventum — The Escapement · Durable Orchestration for Independent Graphs</title>
-  <meta name="description" content="Ten changes came in while you were away. How many jobs do you owe? Eventum is Catena's local, single-authority Go controller for durable SQLite WAL workflows, correlation joins, UTC cron schedules, and selective Vestigium evidence maintenance.">
-  <link rel="canonical" href="https://eventum.fyi/">
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="icon" type="image/png" sizes="128x128" href="./favicon.png">
-  <link rel="shortcut icon" href="./favicon.ico">
-  <link rel="stylesheet" href="./tokens.css">
-  <link rel="stylesheet" href="./shell.css">
-  <link rel="stylesheet" href="./blueprint.css">
-  <link rel="stylesheet" href="./style.css">
-  <link rel="stylesheet" href="./identity.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eventum: Ten changes came in. How many jobs do you owe?</title>
+<meta name="description" content="Ten changes came in. How many jobs do you owe? Eventum remembers what you promised to do about each change, and picks up where it stopped after a crash.">
+<meta name="theme-color" content="#ffcb00">
+<link rel="canonical" href="https://eventum.fyi/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://eventum.fyi/">
+<meta property="og:title" content="Eventum: Ten changes came in.">
+<meta property="og:description" content="Ten changes came in. How many jobs do you owe? Eventum remembers what you promised to do about each change, and picks up where it stopped after a crash.">
+<meta property="og:image" content="https://eventum.fyi/favicon.png">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="stylesheet" href="./fonts.css">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./identity.css">
+<link rel="stylesheet" href="./style.css">
+<link rel="preload" href="./fonts/anton.woff2" as="font" type="font/woff2" crossorigin>
 </head>
-<body data-root="." data-project="eventum" data-page="home">
-  <a class="skip-link" href="#main">Skip to content</a>
+<body data-root="." data-project="eventum" data-page="index" data-world="eventum">
+<a class="skip" href="#main">Skip to content</a>
+<nav class="top" aria-label="Catena ecosystem">
+  <a class="me" href="./index.html" aria-current="page">Eventum</a>
+  <span class="kin"><a href="https://catena.fyi/">Catena</a><a href="https://nectere.fyi/">Nectere</a><a href="https://cogitamus.fyi/">Cogitamus</a><a href="https://fari.fyi/">Fari</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/memoria/">Memoria</a></span>
+  <span class="loc"><a href="./index.html" class="on">Overview</a><a href="./engineering.html">Engineering</a><a href="https://github.com/WillBeebe/eventum#readme">README</a></span>
+</nav>
+<main id="main" tabindex="-1">
 
-  <header data-catena-shell="header">
-    <nav data-page-nav>
-      <a href="#semantics">Two Semantics</a>
-      <a href="#simulator">Trace Simulator</a>
-      <a href="#boundaries">Catena Boundaries</a>
-      <a href="#qualification">Qualification</a>
-      <a href="#guide">Agent Guide</a>
-    </nav>
-  </header>
-
-  <main id="main" class="eco-main" data-world="eventum">
-    <!-- Bespoke World Hero: 07 Eventum — The escapement -->
-    <section class="cid-hero" aria-labelledby="hero-title">
-      <div class="cid-hero-in">
-        <div>
-          <div class="cid-brand-row">
-            <img src="./logo.svg" alt="Eventum emblem" class="evt-brand-logo" width="56" height="56">
-            <div>
-              <p class="cid-eyebrow">
-                <span class="cid-pill">07 · EVENTUM</span>
-                <span>ē·ven·tum (event · outcome)</span>
-                <span>THE ESCAPEMENT · C01–C15</span>
-              </p>
-            </div>
-          </div>
-
-          <h1 id="hero-title" class="cid-title">Eventum</h1>
-          <p class="cid-headline">Ten changes came in while you were away. How many jobs do you owe?</p>
-
-          <div class="cid-lead">
-            <p>If you promised an audit for every change, ten.</p>
-            <p>If you promised to keep the release assessment current, you owe one up-to-date answer.</p>
-            <p>Now stop the process halfway through. Start it again. Eventum keeps track of which promise you made and what remains to be done.</p>
-          </div>
-
-          <p class="cid-turn">
-            <strong>The turn:</strong> Tell the same ten events twice; change only the promise. Interrupt and resume without losing obligation.
-          </p>
-
-          <div class="cid-hero-actions">
-            <a class="btn btn-primary" href="#simulator">Step Through 6 Golden Traces</a>
-            <a class="btn" href="./engineering.html">Engineering Blueprints (4 Plates) &rarr;</a>
-            <a class="btn" href="https://github.com/WillBeebe/eventum">Source on GitHub</a>
-            <a class="btn" href="https://catena.fyi/eventum/">Catena Atlas</a>
-          </div>
-
-          <div class="cid-device-row">
-            <span class="cid-device-mark" data-cid-device="eventum"></span>
-            <div class="cid-device-meta">
-              <strong>Interrupted dial</strong> &mdash; Schedule marker &amp; restart cue ·
-              <span class="mono">github.com/WillBeebe/eventum · Go 1.26 · CGO_ENABLED=0 · SQLite WAL</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="cid-stage-card" aria-label="Interactive broken chronograph escapement">
-          <div class="cid-stage-head">
-            <h2>Stop the clock</h2>
-            <span class="cid-pill">Interactive escapement</span>
-          </div>
-          <p class="cid-stage-help">
-            Interrupt the clock. Change the promise and resume. Ten source changes remain ten facts even when there is just one current assessment to maintain.
-          </p>
-          <div id="cid-eventum-mount" data-cid-mount="eventum"></div>
-          <noscript>
-            <div class="cid-noscript">
-              <strong>Eventum — The escapement:</strong> Stop the clock. Interrupt the clock. Change the promise and resume. Ten source changes remain ten facts even when there is just one current assessment to maintain. Tell the same ten events twice; change only the promise. Interrupt and resume without losing obligation.
-            </div>
-          </noscript>
-        </div>
-      </div>
-    </section>
-
-    <div class="evt-sections">
-      <!-- Measured M3 Qualification Strip -->
-      <section class="section" aria-label="Measured M3 qualification metrics">
-        <aside class="evt-metrics-card">
-          <div class="evt-metrics-head">
-            <span class="mono" style="font-size:12px;font-weight:700;letter-spacing:0.06em;">M3 QUALIFICATION BASELINE · LOCAL V1 (C01–C15)</span>
-            <span class="evt-status-tag evt-status-pass">15/15 PASS</span>
-          </div>
-          <div class="evt-kpi-grid-4">
-            <div class="evt-kpi">
-              <div class="evt-kpi-val is-accent">2,518 ops/s</div>
-              <div class="evt-kpi-label">Pure reducer throughput (p50 290 &micro;s · p99 1.21 ms)</div>
-            </div>
-            <div class="evt-kpi">
-              <div class="evt-kpi-val is-accent">0.174 ms</div>
-              <div class="evt-kpi-label">1,000-claim Vestigium offline revalidation plan</div>
-            </div>
-            <div class="evt-kpi">
-              <div class="evt-kpi-val">5.59 MiB</div>
-              <div class="evt-kpi-label">Peak heap · 18.66 MB WAL+DB (10k events / 100 subs)</div>
-            </div>
-            <div class="evt-kpi">
-              <div class="evt-kpi-val">264,404</div>
-              <div class="evt-kpi-label">Fuzz executions across 6 targets (0 panics)</div>
-            </div>
-          </div>
-          <div class="mono evt-muted-note">
-            Real OS SIGKILL crash tests · 81.8 ms cold reopen · M4 C16 federation preview opt-in (disabled by default)
-          </div>
-        </aside>
-      </section>
-
-      <!-- Two Operator Semantics -->
-      <section id="semantics" class="section" aria-labelledby="sem-title">
-        <div class="section-hd">
-          <div>
-            <div class="kicker">Core Architecture · Explicit Operator Intent</div>
-            <h2 id="sem-title" class="section-title">Two distinct semantics, declared in one registry.</h2>
-          </div>
-          <span class="cid-device-inline" data-cid-device="eventum" aria-hidden="true"></span>
-        </div>
-        <p class="evt-section-copy">
-          Ten changes to a repository can require ten audit reports yet only one up-to-date refresh of a release assessment. An event log alone cannot infer which behavior you want, so Eventum separates both cleanly inside an operator-owned <span class="mono">eventum.registry/v1</span> contract.
-        </p>
-        <div class="evt-two-col">
-          <article class="evt-sem-card is-fact">
-            <div class="kicker evt-sem-kicker">SEMANTIC 01 · AUDIT EACH · EVENT-DRIVEN WORKFLOWS</div>
-            <h3 class="evt-sem-title">React once per fact</h3>
-            <p class="evt-sem-body">
-              When a build is accepted, run independent analyses in parallel. When both accept for <em>that build</em>, launch the report graph once — even across restarts, duplicates, and out-of-order receipts.
-            </p>
-            <ul class="evt-sem-list">
-              <li>RFC 8785 JCS canonicalization &amp; <span class="mono">event_id</span> deduplication (<span class="mono">C01</span>).</li>
-              <li>Strict per-correlation joins with stale-attempt rejection (<span class="mono">C04</span>).</li>
-              <li>UTC cron schedules with <span class="mono">skip</span> / <span class="mono">coalesce</span> / <span class="mono">catch_up</span> misfire bounds &amp; clock-rollback halts (<span class="mono">C05</span>).</li>
-              <li>Outbox-before-dispatch &amp; bounded <span class="mono">active</span> / <span class="mono">daily_starts</span> admission quotas (<span class="mono">C06</span>–<span class="mono">C08</span>).</li>
-            </ul>
-          </article>
-
-          <article class="evt-sem-card is-cond">
-            <div class="kicker evt-sem-kicker">SEMANTIC 02 · KEEP CURRENT · EVIDENCE-MAINTAINED KNOWLEDGE</div>
-            <h3 class="evt-sem-title">Maintain a condition</h3>
-            <p class="evt-sem-body">
-              Keep a release assessment backed by current Vestigium evidence. If an upstream claim changes or expires, recheck only affected claims upstream-first — leaving unrelated claims untouched.
-            </p>
-            <ul class="evt-sem-list">
-              <li><strong>Supersession fencing:</strong> in-flight work for rev 8 is marked <span class="mono">superseded</span> (never applied) when source moves to rev 9 (<span class="mono">C09</span>).</li>
-              <li>Exact-equality expiry (<span class="mono">now &gt;= expiry</span>) &amp; fail-closed revocation quarantine (<span class="mono">C10</span>, <span class="mono">C12</span>).</li>
-              <li>Two-store crash recovery via <span class="mono">postimage_observed</span> after <span class="mono">SIGKILL</span> (<span class="mono">C11</span>).</li>
-              <li>Guarded workflows (<span class="mono">requires_fresh</span>) hold in <span class="mono">waiting</span> and re-check evidence at dispatch (<span class="mono">C12</span>).</li>
-            </ul>
-          </article>
-        </div>
-      </section>
-
-      <!-- Interactive 6-Scenario Trace Simulator -->
-      <section id="simulator" class="section" aria-labelledby="sim-hd">
-        <div class="section-hd">
-          <div>
-            <div class="kicker">Interactive Conformance Trace · examples/scenarios.json</div>
-            <h2 id="sim-hd" class="section-title">Step through all six verified golden scenarios.</h2>
-          </div>
-          <a class="btn" href="./engineering.html#dwg-02">Inspect Fencing Blueprint &rarr;</a>
-        </div>
-
-        <div class="evt-sim-shell">
-          <div class="evt-sim-tabs" role="tablist" aria-label="Golden trace scenarios">
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="true" data-evt-scenario="moving-input">01 moving-input</button>
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="join">02 join</button>
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="expiry">03 expiry</button>
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="revocation">04 revocation</button>
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="after-write">05 after-write</button>
-            <button type="button" class="evt-tab-btn" role="tab" aria-selected="false" data-evt-scenario="guard">06 guard</button>
-          </div>
-
-          <div>
-            <h3 id="evt-sim-title" class="evt-sim-heading">Moving-Input Supersession Fencing</h3>
-            <p id="evt-sim-sub" class="evt-sim-sub">Source moves 7 -&gt; 8 -&gt; 9 mid-flight; stale check-compat:1 is fenced as superseded while cost stays untouched at r1.</p>
-          </div>
-
-          <div class="evt-sim-grid">
-            <div>
-              <div class="evt-dag-stage">
-                <svg class="evt-dag-svg" viewBox="0 0 560 278" role="img" aria-label="Live Vestigium evidence DAG and Eventum dispatch state">
-                  <rect x="0" y="0" width="560" height="278" rx="4" fill="#151918"/>
-                  <text x="16" y="22" fill="#f4c22d" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">VESTIGIUM EVIDENCE DAG · GRAPH: release</text>
-                  <line x1="16" y1="32" x2="544" y2="32" stroke="#3c4542" stroke-width="1"/>
-
-                  <!-- Dependency edges -->
-                  <path d="M126 98 L194 74" stroke="#c7c3b2" stroke-width="1.8" fill="none"/>
-                  <path d="M126 112 L194 148" stroke="#c7c3b2" stroke-width="1.8" fill="none"/>
-                  <path d="M312 74 L382 104" stroke="#c7c3b2" stroke-width="1.8" fill="none"/>
-                  <path d="M312 148 L382 118" stroke="#c7c3b2" stroke-width="1.8" fill="none"/>
-
-                  <!-- Node: source -->
-                  <rect id="dag-node-source" x="18" y="78" width="108" height="54" rx="4" fill="#1b2a25" stroke="#7ee2b8" stroke-width="1.8"/>
-                  <text x="30" y="98" fill="#fbf2cf" font-family="system-ui,sans-serif" font-size="13" font-weight="700">source</text>
-                  <text id="dag-rev-source" x="114" y="98" text-anchor="end" fill="#fbf2cf" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r8</text>
-                  <text id="dag-st-source" x="30" y="118" fill="#7ee2b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">FRESH</text>
-
-                  <!-- Node: build -->
-                  <rect id="dag-node-build" x="194" y="48" width="118" height="54" rx="4" fill="#2d2612" stroke="#f4c22d" stroke-width="1.8"/>
-                  <text x="206" y="68" fill="#fbf2cf" font-family="system-ui,sans-serif" font-size="13" font-weight="700">build</text>
-                  <text id="dag-rev-build" x="300" y="68" text-anchor="end" fill="#fbf2cf" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
-                  <text id="dag-st-build" x="206" y="88" fill="#f4c22d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
-
-                  <!-- Node: compat -->
-                  <rect id="dag-node-compat" x="194" y="120" width="118" height="54" rx="4" fill="#2d2612" stroke="#f4c22d" stroke-width="1.8"/>
-                  <text x="206" y="140" fill="#fbf2cf" font-family="system-ui,sans-serif" font-size="13" font-weight="700">compat</text>
-                  <text id="dag-rev-compat" x="300" y="140" text-anchor="end" fill="#fbf2cf" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
-                  <text id="dag-st-compat" x="206" y="160" fill="#f4c22d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
-
-                  <!-- Node: assessment -->
-                  <rect id="dag-node-assessment" x="382" y="84" width="156" height="54" rx="4" fill="#2d2612" stroke="#f4c22d" stroke-width="1.8"/>
-                  <text x="394" y="104" fill="#fbf2cf" font-family="system-ui,sans-serif" font-size="13" font-weight="700">assessment</text>
-                  <text id="dag-rev-assessment" x="526" y="104" text-anchor="end" fill="#fbf2cf" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
-                  <text id="dag-st-assessment" x="394" y="124" fill="#f4c22d" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">STALE</text>
-
-                  <!-- Independent Node: cost -->
-                  <rect id="dag-node-cost" x="18" y="166" width="136" height="44" rx="4" fill="#1d2322" stroke="#7d847e" stroke-width="1.5" stroke-dasharray="4 3"/>
-                  <text x="30" y="185" fill="#fbf2cf" font-family="system-ui,sans-serif" font-size="12.5" font-weight="700">cost</text>
-                  <text id="dag-rev-cost" x="142" y="185" text-anchor="end" fill="#c7c3b2" font-family="ui-monospace,monospace" font-size="11" font-weight="700">r1</text>
-                  <text id="dag-st-cost" x="30" y="201" fill="#c7c3b2" font-family="ui-monospace,monospace" font-size="9" font-weight="700">UNTOUCHED</text>
-
-                  <!-- Live dispatch status footer -->
-                  <rect x="16" y="224" width="528" height="42" rx="4" fill="#1d2322" stroke="#3c4542" stroke-width="1.2"/>
-                  <text id="dag-active-text" x="28" y="241" fill="#f4c22d" font-family="ui-monospace,monospace" font-size="10.2" font-weight="700">DISPATCHED / ACTIVE: check-build:1 · check-compat:1</text>
-                  <text id="dag-super-text" x="28" y="257" fill="#c7c3b2" font-family="ui-monospace,monospace" font-size="9.8">STATE: MAINTAINING · OUTCOME: frontier_dispatched</text>
-                </svg>
-              </div>
-
-              <div class="evt-sim-controls">
-                <div class="evt-sim-btns">
-                  <button type="button" class="eco-ctrl-btn" id="evt-sim-prev">&larr; Prev</button>
-                  <button type="button" class="eco-ctrl-btn is-primary" id="evt-sim-next">Next Step &rarr;</button>
-                  <button type="button" class="eco-ctrl-btn" id="evt-sim-play">Auto-Play</button>
-                  <button type="button" class="eco-ctrl-btn" id="evt-sim-reset">Reset</button>
-                </div>
-                <span class="mono evt-muted-note" style="margin-top:0;">go run ./cmd/eventum simulate --cases examples/scenarios.json</span>
-              </div>
-
-              <div id="evt-step-detail" class="evt-step-detail" aria-live="polite"></div>
-
-              <div class="evt-digest-bar">
-                <span>Verified <span class="mono">eventum.trace/v1</span> final digest:</span>
-                <strong id="evt-sim-digest">74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b</strong>
-              </div>
-            </div>
-
-            <div>
-              <div class="mono evt-timeline-hd">TRACE TIMELINE (CLICK ANY STEP)</div>
-              <div id="evt-step-list" class="evt-step-list"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Catena Boundaries -->
-      <section id="boundaries" class="section" aria-labelledby="bnd-hd">
-        <div class="section-hd">
-          <div>
-            <div class="kicker">Catena Ecosystem Topology · Separation of Concerns</div>
-            <h2 id="bnd-hd" class="section-title">Clear authority boundaries across the Catena stack.</h2>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table class="eco-table">
-            <thead>
-              <tr>
-                <th>Component</th>
-                <th>Owns</th>
-                <th>Explicitly Does Not Own</th>
-                <th>Link</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Eventum</strong></td>
-                <td>Durable journal, subscriptions, UTC schedules, correlation joins, quotas, outbox retries, operator history, and dispatch decisions.</td>
-                <td>Evidence truth, agent selection inside a graph, secret storage, or untrusted dynamic code.</td>
-                <td class="mono"><a href="./engineering.html">DWG CAT-EVT</a></td>
-              </tr>
-              <tr>
-                <td><strong>Vestigium</strong></td>
-                <td>Claims, revisions, dependency snapshots, expiry, provenance, revocation semantics, and topological revalidation order.</td>
-                <td>Workflow subscriptions, cron timers, retries, or dispatch queues (zero Eventum import).</td>
-                <td class="mono"><a href="https://vestigium.fyi/">vestigium.fyi</a></td>
-              </tr>
-              <tr>
-                <td><strong>Nectere</strong></td>
-                <td>Execution of registered graphs, multi-host swarms, leased workspaces, and witness reviews.</td>
-                <td>Cross-graph durable subscriptions or long-lived evidence maintenance schedules.</td>
-                <td class="mono"><a href="https://nectere.fyi/">nectere.fyi</a></td>
-              </tr>
-              <tr>
-                <td><strong>Nexum</strong></td>
-                <td>Cryptographic agreement acceptance, generation-fenced leases, Accords, and offline-verifiable handoffs.</td>
-                <td>Eternal freshness of accepted outputs or event correlation across independent graphs.</td>
-                <td class="mono"><a href="https://nexum.fyi/">nexum.fyi</a></td>
-              </tr>
-              <tr>
-                <td><strong>Comlink</strong></td>
-                <td>Encrypted peer transport for opt-in M4 federation preview envelopes (<span class="mono">eventum.federation/v1</span>, disabled by default).</td>
-                <td>Home workflow authority, shared databases, or implicit failover.</td>
-                <td class="mono"><a href="https://comlink.fyi/">comlink.fyi</a></td>
-              </tr>
-              <tr>
-                <td><strong>Memoria &amp; Cogitamus</strong></td>
-                <td>Strictly advisory, content-addressed SHA-256 count snapshots and recommendations recorded before use (zero kernel dependency).</td>
-                <td>Permissions, verification gates, or overwriting evidence.</td>
-                <td class="mono"><a href="https://fari.fyi/memoria/">memoria</a> · <a href="https://cogitamus.fyi/">cogitamus</a></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- Qualification & Conformance Matrix -->
-      <section id="qualification" class="section" aria-labelledby="qual-hd">
-        <div class="section-hd">
-          <div>
-            <div class="kicker">Local v1 Qualification · docs/qualification.md</div>
-            <h2 id="qual-hd" class="section-title">15/15 conformance gates passing, plus opt-in C16 preview.</h2>
-          </div>
-          <a class="btn" href="./engineering.html#dwg-03">Crash &amp; Scale Blueprint &rarr;</a>
-        </div>
-
-        <div class="evt-pills" role="group" aria-label="Filter conformance gates">
-          <button type="button" class="evt-pill is-active" aria-pressed="true" data-conf-filter="all">All (16)</button>
-          <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="durability">Durability &amp; Crash</button>
-          <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="evidence">Evidence &amp; Guards</button>
-          <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="security">Security &amp; Ops</button>
-          <button type="button" class="evt-pill" aria-pressed="false" data-conf-filter="federation">M4 Preview</button>
-        </div>
-
-        <div class="evt-conf-grid">
-          <article class="evt-conf-card" data-conf-cat="durability security">
-            <div class="evt-conf-top"><span class="evt-conf-id">C01 · Ingress Dedup</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">100 shuffled-key RFC 8785 JCS redeliveries yield 1 receipt; conflicts fail closed (<span class="mono">event_conflict</span>) with zero payload leak.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C02 · SIGKILL Journal</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Real OS <span class="mono">SIGKILL</span> subprocess crashes across append, cursor, and reducer commits recover with exact <span class="mono">1..LatestSeq</span> replay equality.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C03 · Cutover &amp; Replay</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">v1-&gt;v2 registry cutover at exact barrier; backfill dry-run writes 0 rows; isolated replay matches every prefix digest.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C04 · Correlated Joins</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Concurrent builds never cross-join; terminal failure blocks sink; stale/wrong-attempt receipts rejected.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C05 · UTC Cron &amp; Skew</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">250 missed ticks honor <span class="mono">skip</span>/<span class="mono">coalesce</span>/<span class="mono">catch_up</span>; leap day exact equality; 5m rollback halts (<span class="mono">clock_regression</span>).</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="security">
-            <div class="evt-conf-top"><span class="evt-conf-id">C06 · Quotas &amp; Fairness</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc"><span class="mono">active</span> &amp; <span class="mono">daily_starts</span> caps persist across restart and UTC midnight reset with fair round-robin resumption.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C07 · Ambiguous Starts</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Crash after adapter accept without receiver idempotency holds slot in <span class="mono">EffectUnknown</span> until verified operator <span class="mono">resolve</span>.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C08 · Dead-Letter &amp; Redrive</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Deadlines and cancels are immutable; restart never auto-redrives; confirmed redrive bumps monotonic generation.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="evidence">
-            <div class="evt-conf-top"><span class="evt-conf-id">C09 · Moving Input</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Selective frontier revalidation only; stale rev-8 completions fenced as <span class="mono">superseded</span>; unrelated claims untouched.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="evidence">
-            <div class="evt-conf-top"><span class="evt-conf-id">C10 · Exact Expiry</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Triggers at <span class="mono">now &gt;= expiry</span>; obsolete timers dropped; safety sweep detects silent external graph edits.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="durability evidence">
-            <div class="evt-conf-top"><span class="evt-conf-id">C11 · Two-Store Apply</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">OS <span class="mono">SIGKILL</span> after Vestigium JSON commit recovers via <span class="mono">postimage_observed</span> at exact rev 2 with zero double-increment.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="evidence security">
-            <div class="evt-conf-top"><span class="evt-conf-id">C12 · Guards &amp; Proofs</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Shared guard waiters coalesce onto 1 repair; forged handoff digests rejected; live revocation fails closed until supported.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="evidence security">
-            <div class="evt-conf-top"><span class="evt-conf-id">C13 · Lock Parity</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Cross-process <span class="mono">&lt;graph&gt;.recheck.lock</span> (<span class="mono">O_NOFOLLOW</span> + <span class="mono">flock</span>) contention tested in both orders + kernel release on <span class="mono">SIGKILL</span>.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="security">
-            <div class="evt-conf-top"><span class="evt-conf-id">C14 · Security &amp; Overload</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Unix <span class="mono">SO_PEERCRED</span> auth, &gt;64 KiB envelope/path-injection denial, disk/journal headroom preserving completion &amp; cancel.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="security durability">
-            <div class="evt-conf-top"><span class="evt-conf-id">C15 · Backup &amp; Restore</span><span class="evt-status-tag evt-status-pass">PASS</span></div>
-            <p class="evt-conf-desc">Consistent offline SQLite + manifest backup; paused restore emits 0 spurious sends; incompatible schema fails closed.</p>
-          </article>
-          <article class="evt-conf-card" data-conf-cat="federation">
-            <div class="evt-conf-top"><span class="evt-conf-id">C16 · M4 Federation</span><span class="evt-status-tag evt-status-preview">OPT-IN PREVIEW</span></div>
-            <p class="evt-conf-desc">Disabled by default. Two-peer Ed25519 signed envelopes, <span class="mono">EVF4</span> outbox/inbox dedup, separate signed receipts, bounded hops &amp; manual epoch transfer.</p>
-          </article>
-        </div>
-      </section>
-
-      <!-- Copyable Agent Guide -->
-      <section id="guide" class="section" aria-labelledby="guide-hd">
-        <div class="section-hd">
-          <div>
-            <div class="kicker">Agent Onboarding · site/agents.md</div>
-            <h2 id="guide-hd" class="section-title">Copy the verified Eventum brief into any agent session.</h2>
-          </div>
-          <a class="btn" href="./agents.md">Raw agents.md</a>
-        </div>
-
-        <div class="evt-brief-bar">
-          <span id="copy-status" class="mono evt-muted-note" style="margin-top:0;" aria-live="polite">Embedded directly from site/agents.md at build time.</span>
-          <button type="button" id="copy-agent-brief" class="btn btn-primary">Copy Markdown Brief</button>
-        </div>
-        <label class="sr-only" for="agent-brief-text">Eventum Agent Brief in Markdown</label>
-        <textarea id="agent-brief-text" class="evt-brief-box" readonly spellcheck="false">{{AGENT_BRIEF}}</textarea>
-      </section>
+<header class="hero">
+  <div class="wide-art"><svg class="art" viewBox="0 0 1440 900" fill="currentColor" role="img" aria-label="A ten-segment black and yellow escapement dial with segment one highlighted in red, a white hand pointing to one, and the number 10 in the centre"><path d="M1393.4 482L1410 487.4L1424.3 493.1L1423.8 507.1L1409.1 511.8L1392.2 516L1389.4 540.5L1405 548.4L1418.2 556.3L1415.6 570L1400.3 572.4L1383 573.9L1376.4 597.6L1390.5 607.8L1402.3 617.7L1397.6 630.9L1382.1 630.8L1364.7 629.6L1354.5 652L1366.9 664.3L1377 675.9L1370.3 688.1L1355 685.7L1338 681.7L1324.4 702.3L1334.7 716.3L1342.9 729.4L1334.3 740.4L1319.6 735.6L1303.5 729.1L1286.9 747.2L1294.8 762.7L1300.9 777L1290.6 786.5L1276.9 779.4L1262 770.4L1242.7 785.8L1248.1 802.3L1251.9 817.3L1240.3 825.1L1227.8 816L1214.5 804.8L1193.1 816.9L1195.8 834.1L1197.2 849.5L1184.5 855.4L1173.6 844.5L1162.2 831.3L1139.2 839.9L1139.2 857.3L1138.2 872.8L1124.7 876.6L1115.7 864.1L1106.5 849.3L1082.3 854.2L1079.7 871.4L1076.2 886.5L1062.3 888.2L1055.3 874.4L1048.6 858.3L1024 859.4L1018.6 876L1012.9 890.3L998.9 889.8L994.2 875.1L990 858.2L965.5 855.4L957.6 871L949.7 884.2L936 881.6L933.6 866.3L932.1 849L908.4 842.4L898.2 856.5L888.3 868.3L875.1 863.6L875.2 848.1L876.4 830.7L854 820.5L841.7 832.9L830.1 843L817.9 836.3L820.3 821L824.3 804L803.7 790.4L789.7 800.7L776.6 808.9L765.6 800.3L770.4 785.6L776.9 769.5L758.8 752.9L743.3 760.8L729 766.9L719.5 756.6L726.6 742.9L735.6 728L720.2 708.7L703.7 714.1L688.7 717.9L680.9 706.3L690 693.8L701.2 680.5L689.1 659.1L671.9 661.8L656.5 663.2L650.6 650.5L661.5 639.6L674.7 628.2L666.1 605.2L648.7 605.2L633.2 604.2L629.4 590.7L641.9 581.7L656.7 572.5L651.8 548.3L634.6 545.7L619.5 542.2L617.8 528.3L631.6 521.3L647.7 514.6L646.6 490L630 484.6L615.7 478.9L616.2 464.9L630.9 460.2L647.8 456L650.6 431.5L635 423.6L621.8 415.7L624.4 402L639.7 399.6L657 398.1L663.6 374.4L649.5 364.2L637.7 354.3L642.4 341.1L657.9 341.2L675.3 342.4L685.5 320L673.1 307.7L663 296.1L669.7 283.9L685 286.3L702 290.3L715.6 269.7L705.3 255.7L697.1 242.6L705.7 231.6L720.4 236.4L736.5 242.9L753.1 224.8L745.2 209.3L739.1 195L749.4 185.5L763.1 192.6L778 201.6L797.3 186.2L791.9 169.7L788.1 154.7L799.7 146.9L812.2 156L825.5 167.2L846.9 155.1L844.2 137.9L842.8 122.5L855.5 116.6L866.4 127.5L877.8 140.7L900.8 132.1L900.8 114.7L901.8 99.2L915.3 95.4L924.3 107.9L933.5 122.7L957.7 117.8L960.3 100.6L963.8 85.5L977.7 83.8L984.7 97.6L991.4 113.7L1016 112.6L1021.4 96L1027.1 81.7L1041.1 82.2L1045.8 96.9L1050 113.8L1074.5 116.6L1082.4 101L1090.3 87.8L1104 90.4L1106.4 105.7L1107.9 123L1131.6 129.6L1141.8 115.5L1151.7 103.7L1164.9 108.4L1164.8 123.9L1163.6 141.3L1186 151.5L1198.3 139.1L1209.9 129L1222.1 135.7L1219.7 151L1215.7 168L1236.3 181.6L1250.3 171.3L1263.4 163.1L1274.4 171.7L1269.6 186.4L1263.1 202.5L1281.2 219.1L1296.7 211.2L1311 205.1L1320.5 215.4L1313.4 229.1L1304.4 244L1319.8 263.3L1336.3 257.9L1351.3 254.1L1359.1 265.7L1350 278.2L1338.8 291.5L1350.9 312.9L1368.1 310.2L1383.5 308.8L1389.4 321.5L1378.5 332.4L1365.3 343.8L1373.9 366.8L1391.3 366.8L1406.8 367.8L1410.6 381.3L1398.1 390.3L1383.3 399.5L1388.2 423.7L1405.4 426.3L1420.5 429.8L1422.2 443.7L1408.4 450.7L1392.3 457.4Z" fill="#d79a00"/><path d="M1383.4 466L1400 471.4L1414.3 477.1L1413.8 491.1L1399.1 495.8L1382.2 500L1379.4 524.5L1395 532.4L1408.2 540.3L1405.6 554L1390.3 556.4L1373 557.9L1366.4 581.6L1380.5 591.8L1392.3 601.7L1387.6 614.9L1372.1 614.8L1354.7 613.6L1344.5 636L1356.9 648.3L1367 659.9L1360.3 672.1L1345 669.7L1328 665.7L1314.4 686.3L1324.7 700.3L1332.9 713.4L1324.3 724.4L1309.6 719.6L1293.5 713.1L1276.9 731.2L1284.8 746.7L1290.9 761L1280.6 770.5L1266.9 763.4L1252 754.4L1232.7 769.8L1238.1 786.3L1241.9 801.3L1230.3 809.1L1217.8 800L1204.5 788.8L1183.1 800.9L1185.8 818.1L1187.2 833.5L1174.5 839.4L1163.6 828.5L1152.2 815.3L1129.2 823.9L1129.2 841.3L1128.2 856.8L1114.7 860.6L1105.7 848.1L1096.5 833.3L1072.3 838.2L1069.7 855.4L1066.2 870.5L1052.3 872.2L1045.3 858.4L1038.6 842.3L1014 843.4L1008.6 860L1002.9 874.3L988.9 873.8L984.2 859.1L980 842.2L955.5 839.4L947.6 855L939.7 868.2L926 865.6L923.6 850.3L922.1 833L898.4 826.4L888.2 840.5L878.3 852.3L865.1 847.6L865.2 832.1L866.4 814.7L844 804.5L831.7 816.9L820.1 827L807.9 820.3L810.3 805L814.3 788L793.7 774.4L779.7 784.7L766.6 792.9L755.6 784.3L760.4 769.6L766.9 753.5L748.8 736.9L733.3 744.8L719 750.9L709.5 740.6L716.6 726.9L725.6 712L710.2 692.7L693.7 698.1L678.7 701.9L670.9 690.3L680 677.8L691.2 664.5L679.1 643.1L661.9 645.8L646.5 647.2L640.6 634.5L651.5 623.6L664.7 612.2L656.1 589.2L638.7 589.2L623.2 588.2L619.4 574.7L631.9 565.7L646.7 556.5L641.8 532.3L624.6 529.7L609.5 526.2L607.8 512.3L621.6 505.3L637.7 498.6L636.6 474L620 468.6L605.7 462.9L606.2 448.9L620.9 444.2L637.8 440L640.6 415.5L625 407.6L611.8 399.7L614.4 386L629.7 383.6L647 382.1L653.6 358.4L639.5 348.2L627.7 338.3L632.4 325.1L647.9 325.2L665.3 326.4L675.5 304L663.1 291.7L653 280.1L659.7 267.9L675 270.3L692 274.3L705.6 253.7L695.3 239.7L687.1 226.6L695.7 215.6L710.4 220.4L726.5 226.9L743.1 208.8L735.2 193.3L729.1 179L739.4 169.5L753.1 176.6L768 185.6L787.3 170.2L781.9 153.7L778.1 138.7L789.7 130.9L802.2 140L815.5 151.2L836.9 139.1L834.2 121.9L832.8 106.5L845.5 100.6L856.4 111.5L867.8 124.7L890.8 116.1L890.8 98.7L891.8 83.2L905.3 79.4L914.3 91.9L923.5 106.7L947.7 101.8L950.3 84.6L953.8 69.5L967.7 67.8L974.7 81.6L981.4 97.7L1006 96.6L1011.4 80L1017.1 65.7L1031.1 66.2L1035.8 80.9L1040 97.8L1064.5 100.6L1072.4 85L1080.3 71.8L1094 74.4L1096.4 89.7L1097.9 107L1121.6 113.6L1131.8 99.5L1141.7 87.7L1154.9 92.4L1154.8 107.9L1153.6 125.3L1176 135.5L1188.3 123.1L1199.9 113L1212.1 119.7L1209.7 135L1205.7 152L1226.3 165.6L1240.3 155.3L1253.4 147.1L1264.4 155.7L1259.6 170.4L1253.1 186.5L1271.2 203.1L1286.7 195.2L1301 189.1L1310.5 199.4L1303.4 213.1L1294.4 228L1309.8 247.3L1326.3 241.9L1341.3 238.1L1349.1 249.7L1340 262.2L1328.8 275.5L1340.9 296.9L1358.1 294.2L1373.5 292.8L1379.4 305.5L1368.5 316.4L1355.3 327.8L1363.9 350.8L1381.3 350.8L1396.8 351.8L1400.6 365.3L1388.1 374.3L1373.3 383.5L1378.2 407.7L1395.4 410.3L1410.5 413.8L1412.2 427.7L1398.4 434.7L1382.3 441.4Z" fill="#15110a"/><circle cx="1010" cy="470" r="330" fill="#ffcb00"/><circle cx="1010" cy="470" r="312" fill="#15110a"/><path d="M962.6 247A228 228 0 0 1 1057.4 247" fill="none" stroke="#e4240c" stroke-width="104"/><text x="1010" y="260" font-size="50" class="d" fill="#ffffff" text-anchor="middle">1</text><path d="M1102.7 261.7A228 228 0 0 1 1179.4 317.4" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="1144" y="303.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">2</text><path d="M1207.5 356A228 228 0 0 1 1236.8 446.2" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="1226.8" y="417.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">3</text><path d="M1236.8 493.8A228 228 0 0 1 1207.5 584" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="1226.8" y="558.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">4</text><path d="M1179.4 622.6A228 228 0 0 1 1102.7 678.3" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="1144" y="672.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">5</text><path d="M1057.4 693A228 228 0 0 1 962.6 693" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="1010" y="716" font-size="50" class="d" fill="#15110a" text-anchor="middle">6</text><path d="M917.3 678.3A228 228 0 0 1 840.6 622.6" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="876" y="672.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">7</text><path d="M812.5 584A228 228 0 0 1 783.2 493.8" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="793.2" y="558.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">8</text><path d="M783.2 446.2A228 228 0 0 1 812.5 356" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="793.2" y="417.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">9</text><path d="M840.6 317.4A228 228 0 0 1 917.3 261.7" fill="none" stroke="#ffcb00" stroke-width="104"/><text x="876" y="303.5" font-size="50" class="d" fill="#15110a" text-anchor="middle">10</text><circle cx="1010" cy="470" r="130" fill="#ffcb00"/><text x="1010" y="526" font-size="156" class="d" fill="#15110a" text-anchor="middle">10</text><path d="M1010 332L997 152L1010 118L1023 152Z" fill="#ffffff"/></svg></div>
+  <div class="tx">
+    <h1>Ten changes came in.</h1>
+    <p class="ask">How many jobs do you owe?</p>
+    <div class="acts hero-acts">
+      <a class="cta solid" href="#clock">Stop the clock</a>
+      <a class="cta" href="./engineering.html">Open the movement</a>
     </div>
-  </main>
+  </div>
+  <div class="small-art"><svg class="art" viewBox="0 0 390 390" fill="currentColor" role="img" aria-label="Ten-segment escapement dial showing 10"><path d="M358.7 199.5L367 202L374.2 204.8L373.9 211.5L366.6 213.7L358.1 215.6L356.7 227.3L364.4 231.2L371 235.1L369.6 241.7L362 242.6L353.3 243.1L349.9 254.3L356.9 259.5L362.7 264.5L360.2 270.7L352.5 270.3L343.9 269.2L338.6 279.7L344.5 286L349.3 292L345.8 297.7L338.3 295.9L330 293.4L323 302.7L327.7 310L331.4 316.7L326.9 321.7L319.8 318.7L312.1 314.7L303.6 322.7L307 330.7L309.5 338L304.2 342.1L297.7 337.9L290.8 332.7L281 339.1L283 347.5L284.2 355.1L278.3 358.2L272.6 353L266.8 346.6L256 351.2L256.5 359.9L256.3 367.6L249.9 369.6L245.3 363.5L240.6 356.2L229.2 358.8L228.2 367.4L226.7 375L220 375.9L216.6 369.1L213.2 361.1L201.5 361.7L199 370L196.2 377.2L189.5 376.9L187.3 369.6L185.4 361.1L173.7 359.7L169.8 367.4L165.9 374L159.3 372.6L158.4 365L157.9 356.3L146.7 352.9L141.5 359.9L136.5 365.7L130.3 363.2L130.7 355.5L131.8 346.9L121.3 341.6L115 347.5L109 352.3L103.3 348.8L105.1 341.3L107.6 333L98.3 326L91 330.7L84.3 334.4L79.3 329.9L82.3 322.8L86.3 315.1L78.3 306.6L70.3 310L63 312.5L58.9 307.2L63.1 300.7L68.3 293.8L61.9 284L53.5 286L45.9 287.2L42.8 281.3L48 275.6L54.4 269.8L49.8 259L41.1 259.5L33.4 259.3L31.4 252.9L37.5 248.3L44.8 243.6L42.2 232.2L33.6 231.2L26 229.7L25.1 223L31.9 219.6L39.9 216.2L39.3 204.5L31 202L23.8 199.2L24.1 192.5L31.4 190.3L39.9 188.4L41.3 176.7L33.6 172.8L27 168.9L28.4 162.3L36 161.4L44.7 160.9L48.1 149.7L41.1 144.5L35.3 139.5L37.8 133.3L45.5 133.7L54.1 134.8L59.4 124.3L53.5 118L48.7 112L52.2 106.3L59.7 108.1L68 110.6L75 101.3L70.3 94L66.6 87.3L71.1 82.3L78.2 85.3L85.9 89.3L94.4 81.3L91 73.3L88.5 66L93.8 61.9L100.3 66.1L107.2 71.3L117 64.9L115 56.5L113.8 48.9L119.7 45.8L125.4 51L131.2 57.4L142 52.8L141.5 44.1L141.7 36.4L148.1 34.4L152.7 40.5L157.4 47.8L168.8 45.2L169.8 36.6L171.3 29L178 28.1L181.4 34.9L184.8 42.9L196.5 42.3L199 34L201.8 26.8L208.5 27.1L210.7 34.4L212.6 42.9L224.3 44.3L228.2 36.6L232.1 30L238.7 31.4L239.6 39L240.1 47.7L251.3 51.1L256.5 44.1L261.5 38.3L267.7 40.8L267.3 48.5L266.2 57.1L276.7 62.4L283 56.5L289 51.7L294.7 55.2L292.9 62.7L290.4 71L299.7 78L307 73.3L313.7 69.6L318.7 74.1L315.7 81.2L311.7 88.9L319.7 97.4L327.7 94L335 91.5L339.1 96.8L334.9 103.3L329.7 110.2L336.1 120L344.5 118L352.1 116.8L355.2 122.7L350 128.4L343.6 134.2L348.2 145L356.9 144.5L364.6 144.7L366.6 151.1L360.5 155.7L353.2 160.4L355.8 171.8L364.4 172.8L372 174.3L372.9 181L366.1 184.4L358.1 187.8Z" fill="#d79a00"/><path d="M354.7 192.5L363 195L370.2 197.8L369.9 204.5L362.6 206.7L354.1 208.6L352.7 220.3L360.4 224.2L367 228.1L365.6 234.7L358 235.6L349.3 236.1L345.9 247.3L352.9 252.5L358.7 257.5L356.2 263.7L348.5 263.3L339.9 262.2L334.6 272.7L340.5 279L345.3 285L341.8 290.7L334.3 288.9L326 286.4L319 295.7L323.7 303L327.4 309.7L322.9 314.7L315.8 311.7L308.1 307.7L299.6 315.7L303 323.7L305.5 331L300.2 335.1L293.7 330.9L286.8 325.7L277 332.1L279 340.5L280.2 348.1L274.3 351.2L268.6 346L262.8 339.6L252 344.2L252.5 352.9L252.3 360.6L245.9 362.6L241.3 356.5L236.6 349.2L225.2 351.8L224.2 360.4L222.7 368L216 368.9L212.6 362.1L209.2 354.1L197.5 354.7L195 363L192.2 370.2L185.5 369.9L183.3 362.6L181.4 354.1L169.7 352.7L165.8 360.4L161.9 367L155.3 365.6L154.4 358L153.9 349.3L142.7 345.9L137.5 352.9L132.5 358.7L126.3 356.2L126.7 348.5L127.8 339.9L117.3 334.6L111 340.5L105 345.3L99.3 341.8L101.1 334.3L103.6 326L94.3 319L87 323.7L80.3 327.4L75.3 322.9L78.3 315.8L82.3 308.1L74.3 299.6L66.3 303L59 305.5L54.9 300.2L59.1 293.7L64.3 286.8L57.9 277L49.5 279L41.9 280.2L38.8 274.3L44 268.6L50.4 262.8L45.8 252L37.1 252.5L29.4 252.3L27.4 245.9L33.5 241.3L40.8 236.6L38.2 225.2L29.6 224.2L22 222.7L21.1 216L27.9 212.6L35.9 209.2L35.3 197.5L27 195L19.8 192.2L20.1 185.5L27.4 183.3L35.9 181.4L37.3 169.7L29.6 165.8L23 161.9L24.4 155.3L32 154.4L40.7 153.9L44.1 142.7L37.1 137.5L31.3 132.5L33.8 126.3L41.5 126.7L50.1 127.8L55.4 117.3L49.5 111L44.7 105L48.2 99.3L55.7 101.1L64 103.6L71 94.3L66.3 87L62.6 80.3L67.1 75.3L74.2 78.3L81.9 82.3L90.4 74.3L87 66.3L84.5 59L89.8 54.9L96.3 59.1L103.2 64.3L113 57.9L111 49.5L109.8 41.9L115.7 38.8L121.4 44L127.2 50.4L138 45.8L137.5 37.1L137.7 29.4L144.1 27.4L148.7 33.5L153.4 40.8L164.8 38.2L165.8 29.6L167.3 22L174 21.1L177.4 27.9L180.8 35.9L192.5 35.3L195 27L197.8 19.8L204.5 20.1L206.7 27.4L208.6 35.9L220.3 37.3L224.2 29.6L228.1 23L234.7 24.4L235.6 32L236.1 40.7L247.3 44.1L252.5 37.1L257.5 31.3L263.7 33.8L263.3 41.5L262.2 50.1L272.7 55.4L279 49.5L285 44.7L290.7 48.2L288.9 55.7L286.4 64L295.7 71L303 66.3L309.7 62.6L314.7 67.1L311.7 74.2L307.7 81.9L315.7 90.4L323.7 87L331 84.5L335.1 89.8L330.9 96.3L325.7 103.2L332.1 113L340.5 111L348.1 109.8L351.2 115.7L346 121.4L339.6 127.2L344.2 138L352.9 137.5L360.6 137.7L362.6 144.1L356.5 148.7L349.2 153.4L351.8 164.8L360.4 165.8L368 167.3L368.9 174L362.1 177.4L354.1 180.8Z" fill="#15110a"/><circle cx="195" cy="195" r="140" fill="#ffcb00"/><circle cx="195" cy="195" r="131" fill="#15110a"/><path d="M174.8 100.1A97 97 0 0 1 215.2 100.1" fill="none" stroke="#e4240c" stroke-width="44"/><text x="195" y="106" font-size="24" class="d" fill="#ffffff" text-anchor="middle">1</text><path d="M234.5 106.4A97 97 0 0 1 267.1 130.1" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="252" y="124.5" font-size="24" class="d" fill="#15110a" text-anchor="middle">2</text><path d="M279 146.5A97 97 0 0 1 291.5 184.9" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="287.3" y="173" font-size="24" class="d" fill="#15110a" text-anchor="middle">3</text><path d="M291.5 205.1A97 97 0 0 1 279 243.5" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="287.3" y="233" font-size="24" class="d" fill="#15110a" text-anchor="middle">4</text><path d="M267.1 259.9A97 97 0 0 1 234.5 283.6" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="252" y="281.5" font-size="24" class="d" fill="#15110a" text-anchor="middle">5</text><path d="M215.2 289.9A97 97 0 0 1 174.8 289.9" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="195" y="300" font-size="24" class="d" fill="#15110a" text-anchor="middle">6</text><path d="M155.5 283.6A97 97 0 0 1 122.9 259.9" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="138" y="281.5" font-size="24" class="d" fill="#15110a" text-anchor="middle">7</text><path d="M111 243.5A97 97 0 0 1 98.5 205.1" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="102.7" y="233" font-size="24" class="d" fill="#15110a" text-anchor="middle">8</text><path d="M98.5 184.9A97 97 0 0 1 111 146.5" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="102.7" y="173" font-size="24" class="d" fill="#15110a" text-anchor="middle">9</text><path d="M122.9 130.1A97 97 0 0 1 155.5 106.4" fill="none" stroke="#ffcb00" stroke-width="44"/><text x="138" y="124.5" font-size="24" class="d" fill="#15110a" text-anchor="middle">10</text><circle cx="195" cy="195" r="55" fill="#ffcb00"/><text x="195" y="221" font-size="70" class="d" fill="#15110a" text-anchor="middle">10</text><path d="M195 137L189 60L195 43L201 60Z" fill="#ffffff"/></svg></div>
+</header>
 
-  <footer data-catena-shell="footer"></footer>
+<section class="ans" aria-label="Two promises">
+  <div class="ans-a w">
+    <h2>Ten.</h2>
+    <p>If you promised an audit for every change.</p>
+  </div>
+  <div class="ans-b w">
+    <h2>One.</h2>
+    <p>If you promised to keep the assessment current.</p>
+  </div>
+</section>
 
-  <script src="./ecosystem.js" defer></script>
-  <script src="./site.js" defer></script>
-  <script src="./identity.js" defer></script>
+<section class="sec raise" id="clock">
+  <div class="split">
+    <div>
+      <h2>Stop the clock.</h2>
+      <p class="lede">Now pull the plug halfway through. Start it again. Eventum still knows which promise you made, and what’s left to do.</p>
+      <dl class="says gap-s">
+        <div><dt>Audit each</dt><dd>Every change is its own job. Ten changes, ten audits. Hear about the same change twice and it still counts once.</dd></div>
+        <div><dt>Keep current</dt><dd>Only the latest answer matters. Ten changes in a row leave you one thing to bring up to date.</dd></div>
+        <div><dt>Interrupt</dt><dd>What you owe is already saved on disk. When the program comes back, it carries on from there.</dd></div>
+      </dl>
+    </div>
+    <div class="clock-host" id="cid-eventum-mount" data-cid-mount="eventum">
+      <div class="cid-stage" data-cid-stage="eventum"></div>
+      <div class="picks" data-cid-controls="eventum" role="group" aria-label="Clock controls"></div>
+      <p class="clock-reply" data-cid-reply="eventum" aria-live="polite">Running. Ten changes, ten separate audits.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="semantics">
+  <div class="split lean">
+    <h2>You say which promise it is.</h2>
+    <p class="lede">A list of changes can’t tell you what to do about them. So you write that down once, in a small file you own, and Eventum keeps to it.</p>
+  </div>
+  <div class="trio gap">
+    <div>
+      <h3>Do this every time</h3>
+      <p>A build finishes. Eventum starts the lint check and the tests side by side, waits for both, and then writes one report. Restart it in the middle and it carries on.</p>
+    </div>
+    <div>
+      <h3>Keep this true</h3>
+      <p>Your release assessment rests on two other checks. Something underneath changes. Eventum re-checks only what that change touched, and holds the daily report until the answer is fresh.</p>
+    </div>
+    <div>
+      <h3>If it can’t tell, it asks</h3>
+      <p>Say the power went just as a job was starting. Did it run or not? If nobody can know, Eventum keeps the job’s place and waits for you. It doesn’t guess.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec raise" id="loop">
+  <div class="split">
+    <div>
+      <h2>The thinking loop, and the watch beside it.</h2>
+    </div>
+    <div class="stack">
+      <p class="lede">When an agent finishes a turn, <a href="https://nectere.fyi/#loop">Nectere 2</a> stops to think. What just happened? What should happen next? Plain rules decide, not another model, and the decision is saved before anything is done about it.</p>
+      <p>Eventum doesn’t do that thinking. It keeps watch over the reviews next to it. Every 15 seconds it looks for one that got stuck, or an update it never heard about. If the watch itself stops, reviews carry on without it.</p>
+    </div>
+  </div>
+  <div class="rw-grid gap" id="rw-demo">
+    <div>
+      <h3>Try to make it miss one.</h3>
+      <p class="gap-t">Pick what happens in the review, then send it.</p>
+      <div class="words" id="rw-kind" role="group" aria-label="What happens in the review">
+        <button type="button" class="word" data-rw-kind="slot_opened" aria-pressed="true">A review opens</button>
+        <button type="button" class="word" data-rw-kind="verdict_approve" aria-pressed="false">Approved</button>
+        <button type="button" class="word" data-rw-kind="verdict_dissent" aria-pressed="false">Objected</button>
+        <button type="button" class="word" data-rw-kind="attempt_lost" aria-pressed="false">Reviewer goes missing</button>
+        <button type="button" class="word" data-rw-kind="stage_settled" aria-pressed="false">Settled</button>
+      </div>
+      <div class="picks gap-t">
+        <button type="button" class="tap on" id="rw-emit">Send it</button>
+        <button type="button" class="tap" id="rw-drop-wake">Send it, lose the alert</button>
+        <button type="button" class="tap" id="rw-kill">Stop the watch</button>
+        <button type="button" class="tap" id="rw-sweep">Wait 15 seconds</button>
+        <button type="button" class="tap" id="rw-evict">Fall far behind</button>
+        <button type="button" class="tap" id="rw-reset">Start over</button>
+      </div>
+      <p class="big" id="rw-verdict"></p>
+      <p class="rw-why" id="rw-why" aria-live="polite"></p>
+    </div>
+    <div>
+      <svg class="art" viewBox="0 0 480 240" fill="currentColor" role="img" aria-label="Two clock wheels with a red line between them. One counts review updates sent, the other counts how many the watch has seen."><g id="rw-reviews" class="rw-wheel"><path d="M195.5 102.6L203.9 103.8L211.2 105.5L211.2 110.5L203.9 112.2L195.5 113.4L194.6 121.3L202.4 124.5L209.1 127.9L207.9 132.7L200.4 132.6L192 131.8L189.2 139.2L196 144.2L201.6 149.1L199.3 153.5L192.1 151.6L184.1 148.8L179.6 155.3L185.1 161.9L189.4 167.9L186.1 171.6L179.5 168.1L172.4 163.5L166.5 168.7L170.2 176.3L173 183.3L168.9 186.1L163.4 181.1L157.6 174.9L150.6 178.6L152.3 186.8L153.4 194.2L148.7 196L144.6 189.8L140.4 182.4L132.7 184.3L132.5 192.8L131.7 200.2L126.8 200.8L124.2 193.8L121.9 185.6L114.1 185.6L111.8 193.8L109.2 200.8L104.3 200.2L103.5 192.8L103.3 184.3L95.6 182.4L91.4 189.8L87.3 196L82.6 194.2L83.7 186.8L85.4 178.6L78.4 174.9L72.6 181.1L67.1 186.1L63 183.3L65.8 176.3L69.5 168.7L63.6 163.5L56.5 168.1L49.9 171.6L46.6 167.9L50.9 161.9L56.4 155.3L51.9 148.8L43.9 151.6L36.7 153.5L34.4 149.1L40 144.2L46.8 139.2L44 131.8L35.6 132.6L28.1 132.7L26.9 127.9L33.6 124.5L41.4 121.3L40.5 113.4L32.1 112.2L24.8 110.5L24.8 105.5L32.1 103.8L40.5 102.6L41.4 94.7L33.6 91.5L26.9 88.1L28.1 83.3L35.6 83.4L44 84.2L46.8 76.8L40 71.8L34.4 66.9L36.7 62.5L43.9 64.4L51.9 67.2L56.4 60.7L50.9 54.1L46.6 48.1L49.9 44.4L56.5 47.9L63.6 52.5L69.5 47.3L65.8 39.7L63 32.7L67.1 29.9L72.6 34.9L78.4 41.1L85.4 37.4L83.7 29.2L82.6 21.8L87.3 20L91.4 26.2L95.6 33.6L103.3 31.7L103.5 23.2L104.3 15.8L109.2 15.2L111.8 22.2L114.1 30.4L121.9 30.4L124.2 22.2L126.8 15.2L131.7 15.8L132.5 23.2L132.7 31.7L140.4 33.6L144.6 26.2L148.7 20L153.4 21.8L152.3 29.2L150.6 37.4L157.6 41.1L163.4 34.9L168.9 29.9L173 32.7L170.2 39.7L166.5 47.3L172.4 52.5L179.5 47.9L186.1 44.4L189.4 48.1L185.1 54.1L179.6 60.7L184.1 67.2L192.1 64.4L199.3 62.5L201.6 66.9L196 71.8L189.2 76.8L192 84.2L200.4 83.4L207.9 83.3L209.1 88.1L202.4 91.5L194.6 94.7Z" fill="#15110a" stroke="#15110a" stroke-width="2" class="rw-gear" id="rw-reviews-gear"/><circle cx="118" cy="108" r="70" fill="#ffcb00" class="rw-face"/><text x="118" y="86" font-size="17" fill="#15110a" font-weight="600" text-anchor="middle">Reviews</text><text id="rw-reviews-n" x="118" y="132" font-size="46" class="d" fill="#15110a" text-anchor="middle">0</text><text id="rw-reviews-sub" x="118" y="228" font-size="16" fill="#15110a" font-weight="500" text-anchor="middle">updates sent</text></g><path d="M240 8L240 232" stroke="#e4240c" stroke-width="4"/><g id="rw-watch" class="rw-wheel"><path d="M439.5 102.6L447.9 103.8L455.2 105.5L455.2 110.5L447.9 112.2L439.5 113.4L438.6 121.3L446.4 124.5L453.1 127.9L451.9 132.7L444.4 132.6L436 131.8L433.2 139.2L440 144.2L445.6 149.1L443.3 153.5L436.1 151.6L428.1 148.8L423.6 155.3L429.1 161.9L433.4 167.9L430.1 171.6L423.5 168.1L416.4 163.5L410.5 168.7L414.2 176.3L417 183.3L412.9 186.1L407.4 181.1L401.6 174.9L394.6 178.6L396.3 186.8L397.4 194.2L392.7 196L388.6 189.8L384.4 182.4L376.7 184.3L376.5 192.8L375.7 200.2L370.8 200.8L368.2 193.8L365.9 185.6L358.1 185.6L355.8 193.8L353.2 200.8L348.3 200.2L347.5 192.8L347.3 184.3L339.6 182.4L335.4 189.8L331.3 196L326.6 194.2L327.7 186.8L329.4 178.6L322.4 174.9L316.6 181.1L311.1 186.1L307 183.3L309.8 176.3L313.5 168.7L307.6 163.5L300.5 168.1L293.9 171.6L290.6 167.9L294.9 161.9L300.4 155.3L295.9 148.8L287.9 151.6L280.7 153.5L278.4 149.1L284 144.2L290.8 139.2L288 131.8L279.6 132.6L272.1 132.7L270.9 127.9L277.6 124.5L285.4 121.3L284.5 113.4L276.1 112.2L268.8 110.5L268.8 105.5L276.1 103.8L284.5 102.6L285.4 94.7L277.6 91.5L270.9 88.1L272.1 83.3L279.6 83.4L288 84.2L290.8 76.8L284 71.8L278.4 66.9L280.7 62.5L287.9 64.4L295.9 67.2L300.4 60.7L294.9 54.1L290.6 48.1L293.9 44.4L300.5 47.9L307.6 52.5L313.5 47.3L309.8 39.7L307 32.7L311.1 29.9L316.6 34.9L322.4 41.1L329.4 37.4L327.7 29.2L326.6 21.8L331.3 20L335.4 26.2L339.6 33.6L347.3 31.7L347.5 23.2L348.3 15.8L353.2 15.2L355.8 22.2L358.1 30.4L365.9 30.4L368.2 22.2L370.8 15.2L375.7 15.8L376.5 23.2L376.7 31.7L384.4 33.6L388.6 26.2L392.7 20L397.4 21.8L396.3 29.2L394.6 37.4L401.6 41.1L407.4 34.9L412.9 29.9L417 32.7L414.2 39.7L410.5 47.3L416.4 52.5L423.5 47.9L430.1 44.4L433.4 48.1L429.1 54.1L423.6 60.7L428.1 67.2L436.1 64.4L443.3 62.5L445.6 66.9L440 71.8L433.2 76.8L436 84.2L444.4 83.4L451.9 83.3L453.1 88.1L446.4 91.5L438.6 94.7Z" fill="#15110a" stroke="#15110a" stroke-width="2" class="rw-gear" id="rw-watch-gear"/><circle cx="362" cy="108" r="70" fill="#ffcb00" class="rw-face"/><text x="362" y="86" font-size="17" fill="#15110a" font-weight="600" text-anchor="middle">Watch</text><text id="rw-watch-n" x="362" y="132" font-size="46" class="d" fill="#15110a" text-anchor="middle">0</text><text id="rw-watch-sub" x="362" y="228" font-size="16" fill="#15110a" font-weight="500" text-anchor="middle">updates seen</text></g></svg>
+      <dl class="plain gap-t">
+        <div><dt>The review</dt><dd id="rw-state"></dd></div>
+        <div><dt>The watch</dt><dd id="rw-status"></dd></div>
+        <div><dt>Reviews held up by the watch</dt><dd id="rw-blocked">0</dd></div>
+      </dl>
+      <p class="small mut gap-t">This page follows the same rules as the real watch. <a href="./engineering.html#loop">See how the two are built</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec deep" id="simulator">
+  <div class="split lean">
+    <h2>Five facts, six bad days.</h2>
+    <p class="lede mut">Here’s a small release. Build and compat (does it still work with everything else?) both rest on the source. The assessment rests on those two. Cost rests on nothing. Pick a bad day and step through it.</p>
+  </div>
+  <div class="words gap-s" role="group" aria-label="Bad days">
+    <button type="button" class="word" data-evt-scenario="moving-input" aria-pressed="true">It changed again mid-check</button>
+    <button type="button" class="word" data-evt-scenario="join" aria-pressed="false">The same news twice</button>
+    <button type="button" class="word" data-evt-scenario="expiry" aria-pressed="false">It got too old</button>
+    <button type="button" class="word" data-evt-scenario="revocation" aria-pressed="false">Someone took it back</button>
+    <button type="button" class="word" data-evt-scenario="after-write" aria-pressed="false">The power went out</button>
+    <button type="button" class="word" data-evt-scenario="guard" aria-pressed="false">Hold the report</button>
+  </div>
+  <div class="sim-grid gap-s">
+    <div>
+      <svg class="art" viewBox="0 0 474 296" fill="currentColor" role="img" aria-label="Five facts drawn as five clock wheels. Source turns build and compat, and those two turn the assessment. Cost stands on its own." id="evt-facts"><g id="fact-source" class="fact" data-state="current"><path d="M113.5 146L121.9 146.7L129.2 148L129.2 152L121.9 153.3L113.5 154L112.6 159.7L120.4 162.9L126.9 166.3L125.6 170.2L118.3 169.1L110.2 167.2L107.6 172.4L113.9 177.9L119.1 183.1L116.7 186.4L110.1 183.1L102.9 178.8L98.8 182.9L103.1 190.1L106.4 196.7L103.1 199.1L97.9 193.9L92.4 187.6L87.2 190.2L89.1 198.3L90.2 205.6L86.3 206.9L82.9 200.4L79.7 192.6L74 193.5L73.3 201.9L72 209.2L68 209.2L66.7 201.9L66 193.5L60.3 192.6L57.1 200.4L53.7 206.9L49.8 205.6L50.9 198.3L52.8 190.2L47.6 187.6L42.1 193.9L36.9 199.1L33.6 196.7L36.9 190.1L41.2 182.9L37.1 178.8L29.9 183.1L23.3 186.4L20.9 183.1L26.1 177.9L32.4 172.4L29.8 167.2L21.7 169.1L14.4 170.2L13.1 166.3L19.6 162.9L27.4 159.7L26.5 154L18.1 153.3L10.8 152L10.8 148L18.1 146.7L26.5 146L27.4 140.3L19.6 137.1L13.1 133.7L14.4 129.8L21.7 130.9L29.8 132.8L32.4 127.6L26.1 122.1L20.9 116.9L23.3 113.6L29.9 116.9L37.1 121.2L41.2 117.1L36.9 109.9L33.6 103.3L36.9 100.9L42.1 106.1L47.6 112.4L52.8 109.8L50.9 101.7L49.8 94.4L53.7 93.1L57.1 99.6L60.3 107.4L66 106.5L66.7 98.1L68 90.8L72 90.8L73.3 98.1L74 106.5L79.7 107.4L82.9 99.6L86.3 93.1L90.2 94.4L89.1 101.7L87.2 109.8L92.4 112.4L97.9 106.1L103.1 100.9L106.4 103.3L103.1 109.9L98.8 117.1L102.9 121.2L110.1 116.9L116.7 113.6L119.1 116.9L113.9 122.1L107.6 127.6L110.2 132.8L118.3 130.9L125.6 129.8L126.9 133.7L120.4 137.1L112.6 140.3Z" fill="#ffcb00" stroke="#ffcb00" stroke-width="2.5" class="fact-wheel"/><circle cx="70" cy="150" r="41" fill="none" stroke="#15110a" stroke-width="2" class="fact-ring"/><text class="fact-name" x="70" y="139" font-size="15.5" fill="#15110a" font-weight="600" text-anchor="middle">source</text><text x="70" y="171" font-size="31" class="d fact-ver" fill="#15110a" text-anchor="middle">8</text></g><g id="fact-build" class="fact" data-state="current"><path d="M197.1 74.6L205.5 75.3L212.8 76.6L212.8 80.6L205.5 81.9L197.1 82.6L196.2 88.3L204 91.5L210.5 94.9L209.2 98.8L201.9 97.7L193.8 95.8L191.2 101L197.5 106.5L202.7 111.7L200.3 115L193.7 111.7L186.5 107.4L182.4 111.5L186.7 118.7L190 125.3L186.7 127.7L181.5 122.5L176 116.2L170.8 118.8L172.7 126.9L173.8 134.2L169.9 135.5L166.5 129L163.3 121.2L157.6 122.1L156.9 130.5L155.6 137.8L151.6 137.8L150.3 130.5L149.6 122.1L143.9 121.2L140.7 129L137.3 135.5L133.4 134.2L134.5 126.9L136.4 118.8L131.2 116.2L125.7 122.5L120.5 127.7L117.2 125.3L120.5 118.7L124.8 111.5L120.7 107.4L113.5 111.7L106.9 115L104.5 111.7L109.7 106.5L116 101L113.4 95.8L105.3 97.7L98 98.8L96.7 94.9L103.2 91.5L111 88.3L110.1 82.6L101.7 81.9L94.4 80.6L94.4 76.6L101.7 75.3L110.1 74.6L111 68.9L103.2 65.7L96.7 62.3L98 58.4L105.3 59.5L113.4 61.4L116 56.2L109.7 50.7L104.5 45.5L106.9 42.2L113.5 45.5L120.7 49.8L124.8 45.7L120.5 38.5L117.2 31.9L120.5 29.5L125.7 34.7L131.2 41L136.4 38.4L134.5 30.3L133.4 23L137.3 21.7L140.7 28.2L143.9 36L149.6 35.1L150.3 26.7L151.6 19.4L155.6 19.4L156.9 26.7L157.6 35.1L163.3 36L166.5 28.2L169.9 21.7L173.8 23L172.7 30.3L170.8 38.4L176 41L181.5 34.7L186.7 29.5L190 31.9L186.7 38.5L182.4 45.7L186.5 49.8L193.7 45.5L200.3 42.2L202.7 45.5L197.5 50.7L191.2 56.2L193.8 61.4L201.9 59.5L209.2 58.4L210.5 62.3L204 65.7L196.2 68.9Z" fill="#ffcb00" stroke="#ffcb00" stroke-width="2.5" class="fact-wheel"/><circle cx="153.6" cy="78.6" r="41" fill="none" stroke="#15110a" stroke-width="2" class="fact-ring"/><text class="fact-name" x="153.6" y="67.6" font-size="15.5" fill="#15110a" font-weight="600" text-anchor="middle">build</text><text x="153.6" y="99.6" font-size="31" class="d fact-ver" fill="#15110a" text-anchor="middle">1</text></g><g id="fact-compat" class="fact" data-state="current"><path d="M197.1 217.4L205.5 218.1L212.8 219.4L212.8 223.4L205.5 224.7L197.1 225.4L196.2 231.1L204 234.3L210.5 237.7L209.2 241.6L201.9 240.5L193.8 238.6L191.2 243.8L197.5 249.3L202.7 254.5L200.3 257.8L193.7 254.5L186.5 250.2L182.4 254.3L186.7 261.5L190 268.1L186.7 270.5L181.5 265.3L176 259L170.8 261.6L172.7 269.7L173.8 277L169.9 278.3L166.5 271.8L163.3 264L157.6 264.9L156.9 273.3L155.6 280.6L151.6 280.6L150.3 273.3L149.6 264.9L143.9 264L140.7 271.8L137.3 278.3L133.4 277L134.5 269.7L136.4 261.6L131.2 259L125.7 265.3L120.5 270.5L117.2 268.1L120.5 261.5L124.8 254.3L120.7 250.2L113.5 254.5L106.9 257.8L104.5 254.5L109.7 249.3L116 243.8L113.4 238.6L105.3 240.5L98 241.6L96.7 237.7L103.2 234.3L111 231.1L110.1 225.4L101.7 224.7L94.4 223.4L94.4 219.4L101.7 218.1L110.1 217.4L111 211.7L103.2 208.5L96.7 205.1L98 201.2L105.3 202.3L113.4 204.2L116 199L109.7 193.5L104.5 188.3L106.9 185L113.5 188.3L120.7 192.6L124.8 188.5L120.5 181.3L117.2 174.7L120.5 172.3L125.7 177.5L131.2 183.8L136.4 181.2L134.5 173.1L133.4 165.8L137.3 164.5L140.7 171L143.9 178.8L149.6 177.9L150.3 169.5L151.6 162.2L155.6 162.2L156.9 169.5L157.6 177.9L163.3 178.8L166.5 171L169.9 164.5L173.8 165.8L172.7 173.1L170.8 181.2L176 183.8L181.5 177.5L186.7 172.3L190 174.7L186.7 181.3L182.4 188.5L186.5 192.6L193.7 188.3L200.3 185L202.7 188.3L197.5 193.5L191.2 199L193.8 204.2L201.9 202.3L209.2 201.2L210.5 205.1L204 208.5L196.2 211.7Z" fill="#ffcb00" stroke="#ffcb00" stroke-width="2.5" class="fact-wheel"/><circle cx="153.6" cy="221.4" r="41" fill="none" stroke="#15110a" stroke-width="2" class="fact-ring"/><text class="fact-name" x="153.6" y="210.4" font-size="15.5" fill="#15110a" font-weight="600" text-anchor="middle">compat</text><text x="153.6" y="242.4" font-size="31" class="d fact-ver" fill="#15110a" text-anchor="middle">1</text></g><g id="fact-assessment" class="fact" data-state="current"><path d="M280.8 146L289.2 146.7L296.5 148L296.5 152L289.2 153.3L280.8 154L279.9 159.7L287.7 162.9L294.2 166.3L292.9 170.2L285.6 169.1L277.5 167.2L274.9 172.4L281.2 177.9L286.4 183.1L284 186.4L277.4 183.1L270.2 178.8L266.1 182.9L270.4 190.1L273.7 196.7L270.4 199.1L265.2 193.9L259.7 187.6L254.5 190.2L256.4 198.3L257.5 205.6L253.6 206.9L250.2 200.4L247 192.6L241.3 193.5L240.6 201.9L239.3 209.2L235.3 209.2L234 201.9L233.3 193.5L227.6 192.6L224.4 200.4L221 206.9L217.1 205.6L218.2 198.3L220.1 190.2L214.9 187.6L209.4 193.9L204.2 199.1L200.9 196.7L204.2 190.1L208.5 182.9L204.4 178.8L197.2 183.1L190.6 186.4L188.2 183.1L193.4 177.9L199.7 172.4L197.1 167.2L189 169.1L181.7 170.2L180.4 166.3L186.9 162.9L194.7 159.7L193.8 154L185.4 153.3L178.1 152L178.1 148L185.4 146.7L193.8 146L194.7 140.3L186.9 137.1L180.4 133.7L181.7 129.8L189 130.9L197.1 132.8L199.7 127.6L193.4 122.1L188.2 116.9L190.6 113.6L197.2 116.9L204.4 121.2L208.5 117.1L204.2 109.9L200.9 103.3L204.2 100.9L209.4 106.1L214.9 112.4L220.1 109.8L218.2 101.7L217.1 94.4L221 93.1L224.4 99.6L227.6 107.4L233.3 106.5L234 98.1L235.3 90.8L239.3 90.8L240.6 98.1L241.3 106.5L247 107.4L250.2 99.6L253.6 93.1L257.5 94.4L256.4 101.7L254.5 109.8L259.7 112.4L265.2 106.1L270.4 100.9L273.7 103.3L270.4 109.9L266.1 117.1L270.2 121.2L277.4 116.9L284 113.6L286.4 116.9L281.2 122.1L274.9 127.6L277.5 132.8L285.6 130.9L292.9 129.8L294.2 133.7L287.7 137.1L279.9 140.3Z" fill="#ffcb00" stroke="#ffcb00" stroke-width="2.5" class="fact-wheel"/><circle cx="237.3" cy="150" r="41" fill="none" stroke="#15110a" stroke-width="2" class="fact-ring"/><text class="fact-name" x="237.3" y="139" font-size="15.5" fill="#15110a" font-weight="600" text-anchor="middle">assess</text><text x="237.3" y="171" font-size="31" class="d fact-ver" fill="#15110a" text-anchor="middle">1</text></g><g id="fact-cost" class="fact" data-state="current"><path d="M443.5 146L451.9 146.7L459.2 148L459.2 152L451.9 153.3L443.5 154L442.6 159.7L450.4 162.9L456.9 166.3L455.6 170.2L448.3 169.1L440.2 167.2L437.6 172.4L443.9 177.9L449.1 183.1L446.7 186.4L440.1 183.1L432.9 178.8L428.8 182.9L433.1 190.1L436.4 196.7L433.1 199.1L427.9 193.9L422.4 187.6L417.2 190.2L419.1 198.3L420.2 205.6L416.3 206.9L412.9 200.4L409.7 192.6L404 193.5L403.3 201.9L402 209.2L398 209.2L396.7 201.9L396 193.5L390.3 192.6L387.1 200.4L383.7 206.9L379.8 205.6L380.9 198.3L382.8 190.2L377.6 187.6L372.1 193.9L366.9 199.1L363.6 196.7L366.9 190.1L371.2 182.9L367.1 178.8L359.9 183.1L353.3 186.4L350.9 183.1L356.1 177.9L362.4 172.4L359.8 167.2L351.7 169.1L344.4 170.2L343.1 166.3L349.6 162.9L357.4 159.7L356.5 154L348.1 153.3L340.8 152L340.8 148L348.1 146.7L356.5 146L357.4 140.3L349.6 137.1L343.1 133.7L344.4 129.8L351.7 130.9L359.8 132.8L362.4 127.6L356.1 122.1L350.9 116.9L353.3 113.6L359.9 116.9L367.1 121.2L371.2 117.1L366.9 109.9L363.6 103.3L366.9 100.9L372.1 106.1L377.6 112.4L382.8 109.8L380.9 101.7L379.8 94.4L383.7 93.1L387.1 99.6L390.3 107.4L396 106.5L396.7 98.1L398 90.8L402 90.8L403.3 98.1L404 106.5L409.7 107.4L412.9 99.6L416.3 93.1L420.2 94.4L419.1 101.7L417.2 109.8L422.4 112.4L427.9 106.1L433.1 100.9L436.4 103.3L433.1 109.9L428.8 117.1L432.9 121.2L440.1 116.9L446.7 113.6L449.1 116.9L443.9 122.1L437.6 127.6L440.2 132.8L448.3 130.9L455.6 129.8L456.9 133.7L450.4 137.1L442.6 140.3Z" fill="#ffcb00" stroke="#ffcb00" stroke-width="2.5" class="fact-wheel"/><circle cx="400" cy="150" r="41" fill="none" stroke="#15110a" stroke-width="2" class="fact-ring"/><text class="fact-name" x="400" y="139" font-size="15.5" fill="#15110a" font-weight="600" text-anchor="middle">cost</text><text x="400" y="171" font-size="31" class="d fact-ver" fill="#15110a" text-anchor="middle">1</text></g><text x="400" y="232" font-size="15.5" fill="#d7cda8" text-anchor="middle">on its own</text></svg>
+      <p class="small mut">The number on each wheel is that fact’s version.</p>
+      <dl class="plain gap-t">
+        <div><dt id="evt-stale-k">Out of date</dt><dd id="evt-stale"></dd></div>
+        <div><dt>Running now</dt><dd id="evt-running"></dd></div>
+      </dl>
+    </div>
+    <div>
+      <p class="lede" id="evt-sim-sub">The source moves from version 7 to 8, and then to 9 while a check is still running.</p>
+      <ol class="steps gap-t" id="evt-step-list"></ol>
+      <div class="picks gap-t">
+        <button type="button" class="tap on" id="evt-sim-next">Next</button>
+        <button type="button" class="tap" id="evt-sim-prev">Back</button>
+        <button type="button" class="tap" id="evt-sim-play">Play</button>
+        <button type="button" class="tap" id="evt-sim-reset">Start over</button>
+      </div>
+    </div>
+  </div>
+  <p class="small mut gap">These are recordings of the real program. Each one ends in a fingerprint, and if you <a href="#start">run it yourself</a> you’ll get the same one: <code id="evt-sim-digest">74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b</code></p>
+</section>
+
+<section class="sec" id="qualification">
+  <div class="split lean">
+    <h2>Fifteen tests. All pass.</h2>
+    <p class="lede">Each one tries to break a promise. Some really do kill the program halfway through and start it again. A sixteenth covers a preview for two computers, which is off unless you turn it on.</p>
+  </div>
+  <div class="words gap-s" role="group" aria-label="Choose which tests to show">
+    <button type="button" class="word" data-conf-filter="all" aria-pressed="true">All of them</button>
+    <button type="button" class="word" data-conf-filter="time" aria-pressed="false">Crashes and clocks</button>
+    <button type="button" class="word" data-conf-filter="fresh" aria-pressed="false">Keeping facts fresh</button>
+    <button type="button" class="word" data-conf-filter="safe" aria-pressed="false">Safety</button>
+    <button type="button" class="word" data-conf-filter="preview" aria-pressed="false">The preview</button>
+  </div>
+  <ol class="tests gap-s" id="gate-list">
+    <li data-conf-cat="time"><b>The same news twice</b> Send one change 100 times and it counts once. Send something different under the same name and it’s refused.</li>
+    <li data-conf-cat="time"><b>Pull the plug while saving</b> The program is killed in the middle of a save and started again. Its record comes back complete.</li>
+    <li data-conf-cat="time"><b>Change the rules midway</b> Switch to a new version of your file, and no change falls between the old one and the new one.</li>
+    <li data-conf-cat="time"><b>Keep builds apart</b> Three builds at once never get mixed up. A late answer from an old try is turned away.</li>
+    <li data-conf-cat="time"><b>The clock misbehaves</b> Miss 250 scheduled runs and you choose: skip them, do one, or catch up. If the clock jumps back, schedules stop.</li>
+    <li data-conf-cat="time"><b>Limits hold</b> Limits on how much runs at once, and how much starts in a day, are still there after a restart.</li>
+    <li data-conf-cat="time"><b>Did it start or not?</b> If a crash makes that impossible to know, the job keeps its place until you’ve checked.</li>
+    <li data-conf-cat="time"><b>Failed stays failed</b> A restart never quietly tries again. You decide, and it’s recorded as a new try.</li>
+    <li data-conf-cat="fresh"><b>It changed again mid-check</b> An answer about the old version is thrown away. Facts that didn’t change aren’t touched.</li>
+    <li data-conf-cat="fresh"><b>Too old</b> A fact goes out of date at the exact second you set, and not before.</li>
+    <li data-conf-cat="fresh"><b>Pull the plug after writing</b> The new answer was written but not ticked off. After a restart it’s found, and not written twice.</li>
+    <li data-conf-cat="fresh"><b>Wait for a fresh answer</b> Work that needs a current answer waits for one. Jobs waiting on the same answer share one check.</li>
+    <li data-conf-cat="fresh"><b>One writer at a time</b> Two programs never edit the facts together, even if one is killed while it’s holding the lock.</li>
+    <li data-conf-cat="safe"><b>Strangers and floods</b> Unknown callers and oversized messages are refused. When space runs low, finishing work comes first.</li>
+    <li data-conf-cat="safe"><b>Backups wake up paused</b> A restored copy waits for you, so it can’t send the same thing twice.</li>
+    <li data-conf-cat="preview"><b>Two computers</b> One stays in charge and the other does the work. It’s a preview, and it’s off unless you turn it on.</li>
+  </ol>
+  <p class="gap-s"><a href="./engineering.html#dwg-03">See where the plug gets pulled</a></p>
+</section>
+
+<section class="sec raise" id="numbers">
+  <div class="split lean">
+    <h2>Is it quick?</h2>
+    <p class="lede">Quick enough that you won’t wait for it. We measured this on one computer with a real disk, so yours will differ. <a href="./engineering.html#measured">All the measurements</a></p>
+  </div>
+  <dl class="nums gap">
+    <div><dt>changes a second, each one safely on disk before Eventum says it has it</dt><dd>401</dd></div>
+    <div><dt>to work out which of 1,000 facts need another look</dt><dd class="keep">0.17 ms</dd></div>
+    <div><dt>to start again after it was shut down</dt><dd class="keep">82 ms</dd></div>
+    <div><dt>scrambled inputs thrown at it, and none made it crash</dt><dd>264,404</dd></div>
+  </dl>
+</section>
+
+<section class="sec" id="new">
+  <div class="split lean">
+    <h2>What’s new.</h2>
+    <p class="lede"><a href="https://catena.fyi/">Catena 1.0.1</a> lists one version of every project in the family, all checked together. Eventum 0.1.0 is on the list, next to Nectere 2 and Fari 5.</p>
+  </div>
+  <div class="trio gap">
+    <div>
+      <h3>Nectere 2</h3>
+      <p>The thinking loop is on from the start, and Eventum’s watch runs beside it. <a href="https://nectere.fyi/#nectere-2">What’s new in Nectere 2</a></p>
+    </div>
+    <div>
+      <h3>Fari 5</h3>
+      <p>The loop’s rules are written in Fari. Version 5 also lets an answer change while sound, pictures and words are still arriving. <a href="https://fari.fyi/#fari-5">What’s new in Fari 5</a></p>
+    </div>
+    <div>
+      <h3>Eventum 0.1.1</h3>
+      <p>The watch used to write a note every 15 seconds even when nothing had happened. Now it only writes when something has, and old notes can be cleared out. This one is newer than the copy in Catena 1.0.1. <a href="https://github.com/WillBeebe/eventum/tree/v0.1.1">See version 0.1.1</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="sec raise" id="boundaries">
+  <div class="split">
+    <div>
+      <h2>What it leaves to others.</h2>
+      <p class="lede">Eventum remembers what’s owed and when to do it. The rest belongs to the family.</p>
+    </div>
+    <ul class="leaves">
+      <li><a href="https://vestigium.fyi/">Vestigium</a> keeps the facts, and says when one is out of date.</li>
+      <li><a href="https://nectere.fyi/">Nectere</a> runs the agents and does their thinking loop.</li>
+      <li><a href="https://nexum.fyi/">Nexum</a> signs the handoffs between them.</li>
+      <li><a href="https://fari.fyi/">Fari</a> is the language they use.</li>
+      <li><a href="https://comlink.fyi/">Comlink</a> carries messages between computers.</li>
+      <li><a href="https://cogitamus.fyi/">Cogitamus</a> and <a href="https://fari.fyi/memoria/">Memoria</a> can make suggestions. They don’t get to decide.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sec deep" id="start">
+  <div class="split">
+    <div>
+      <h2>Run the six bad days.</h2>
+      <p class="lede mut">You need Go 1.26 or newer. There’s no account, no key and no server to rent. It all runs on your computer.</p>
+      <p class="mut gap-t">Eventum is young. It hasn’t had an outside security review, and a planned trial with two people hasn’t happened yet. <a href="https://github.com/WillBeebe/eventum/blob/main/docs/qualification.md">What’s been checked so far</a></p>
+    </div>
+    <div>
+      <div class="cmd"><pre class="code" id="cmd-sim" tabindex="0"><code>git clone https://github.com/WillBeebe/eventum
+cd eventum
+go run ./cmd/eventum simulate --cases examples/scenarios.json</code></pre><button type="button" class="copy" data-copy="cmd-sim">Copy</button></div>
+      <p class="mut gap-s">Ready to use it for real? <a href="https://github.com/WillBeebe/eventum/blob/main/docs/operations.md">How to run it day to day</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="guide">
+  <div class="split">
+    <div>
+      <h2>Hand it to your agent.</h2>
+      <p class="lede">This is a short briefing written for agents. Copy it into a session and yours will know what Eventum does and what it won’t.</p>
+      <div class="acts">
+        <button type="button" class="cta solid" id="copy-agent-brief" data-copy="agent-brief-text">Copy the briefing</button>
+        <a class="cta" href="./agents.md">Open it as a file</a>
+      </div>
+      <p class="small" id="copy-status" aria-live="polite"></p>
+    </div>
+    <div>
+      <label class="vh" for="agent-brief-text">Eventum briefing for agents</label>
+      <textarea id="agent-brief-text" readonly rows="16">{{AGENT_BRIEF}}</textarea>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer class="foot">
+  <div class="w">
+    <p class="foot-me">Eventum</p>
+    <ul><li><a href="#clock">Stop the clock</a></li><li><a href="#loop">Thinking loop</a></li><li><a href="./engineering.html">Engineering</a></li><li><a href="https://github.com/WillBeebe/eventum#readme">README</a></li><li><a href="https://github.com/WillBeebe/eventum/tree/v0.1.1">Version 0.1.1</a></li><li><a href="./agents.md">Agent briefing</a></li></ul>
+    <p class="foot-note">Eventum runs on your own computer and is free to read on GitHub. It hasn’t had an outside security review yet.</p>
+  </div>
+</footer>
+<script src="./ecosystem.js" defer></script>
+<script src="./identity.js" defer></script>
+<script src="./site.js" defer></script>
 </body>
 </html>

@@ -21,6 +21,7 @@ const briefPlaceholder = "{{AGENT_BRIEF}}"
 
 var staticAssets = []string{
 	"engineering.html",
+	"fonts.css",
 	"tokens.css",
 	"shell.css",
 	"blueprint.css",
@@ -40,6 +41,17 @@ var staticAssets = []string{
 	"vercel.json",
 }
 
+var fontAssets = []string{
+	"fonts/anton.woff2",
+	"fonts/anton-OFL.txt",
+	"fonts/instrument-sans.woff2",
+	"fonts/instrument-sans-OFL.txt",
+	"fonts/ibm-plex-mono-400.woff2",
+	"fonts/ibm-plex-mono-500.woff2",
+	"fonts/ibm-plex-mono-600.woff2",
+	"fonts/ibm-plex-mono-OFL.txt",
+}
+
 var cssAssets = []string{
 	"tokens.css",
 	"shell.css",
@@ -50,6 +62,7 @@ var cssAssets = []string{
 
 var textAssets = []string{
 	"engineering.html",
+	"fonts.css",
 	"tokens.css",
 	"shell.css",
 	"blueprint.css",
@@ -69,11 +82,16 @@ var textAssets = []string{
 
 var requiredIndexIDs = []string{
 	"main",
+	"clock",
+	"numbers",
 	"semantics",
+	"loop",
 	"simulator",
 	"boundaries",
 	"qualification",
+	"start",
 	"guide",
+	"cid-eventum-mount",
 	"copy-agent-brief",
 	"agent-brief-text",
 	"copy-status",
@@ -87,9 +105,12 @@ var requiredEngineeringPlates = []string{
 }
 
 var (
-	cssImportRE = regexp.MustCompile(`(?i)@import\b`)
-	cssURLRE    = regexp.MustCompile(`(?i)(?:url|src|image|image-set)\s*\(`)
-	privateRE   = regexp.MustCompile(
+	cssImportRE      = regexp.MustCompile(`(?i)@import\b`)
+	cssURLRE         = regexp.MustCompile(`(?i)(?:url|src|image|image-set)\s*\(`)
+	fontURLCaptureRE = regexp.MustCompile(`(?i)url\s*\(\s*["']?([^"')]+)["']?\s*\)`)
+	localFontURLRE   = regexp.MustCompile(`^fonts/[a-z0-9-]+\.woff2$`)
+	inlineStyleRE    = regexp.MustCompile(`(?i)(?:\sstyle=|<style\b)`)
+	privateRE        = regexp.MustCompile(
 		`(?i)(?:\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|` +
 			`172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|` +
 			`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})\b|` +
@@ -175,7 +196,7 @@ func resolveSiteRoot(explicit string) (string, error) {
 }
 
 func isSiteRoot(dir string) bool {
-	for _, probe := range []string{"index.html", "engineering.html", "style.css", "agents.md", "vercel.json"} {
+	for _, probe := range []string{"index.html", "engineering.html", "style.css", "fonts.css", "agents.md", "vercel.json"} {
 		info, err := os.Stat(filepath.Join(dir, probe))
 		if err != nil || info.IsDir() {
 			return false
@@ -220,6 +241,14 @@ func execute(opt options, stdout io.Writer) error {
 		return err
 	}
 
+	fontsCSSBytes, err := os.ReadFile(filepath.Join(opt.siteRoot, "fonts.css"))
+	if err != nil {
+		return fmt.Errorf("read fonts.css: %w", err)
+	}
+	if err := validateFontsCSSBytes(fontsCSSBytes); err != nil {
+		return err
+	}
+
 	for _, name := range cssAssets {
 		raw, err := os.ReadFile(filepath.Join(opt.siteRoot, name))
 		if err != nil {
@@ -259,8 +288,8 @@ func execute(opt options, stdout io.Writer) error {
 		}
 	}
 
-	for _, name := range staticAssets {
-		info, err := os.Stat(filepath.Join(opt.siteRoot, name))
+	for _, name := range append(append([]string{}, staticAssets...), fontAssets...) {
+		info, err := os.Stat(filepath.Join(opt.siteRoot, filepath.FromSlash(name)))
 		if err != nil {
 			return fmt.Errorf("missing required asset %s: %w", name, err)
 		}
@@ -270,14 +299,14 @@ func execute(opt options, stdout io.Writer) error {
 	}
 
 	if opt.check {
-		fmt.Fprintf(stdout, "Checked Eventum site (%d static assets + index.html + agents.md)\n", len(staticAssets))
+		fmt.Fprintf(stdout, "Checked Eventum site (%d static assets + %d font assets + index.html + agents.md)\n", len(staticAssets), len(fontAssets))
 		return nil
 	}
 
 	if err := writeDist(opt.siteRoot, opt.outDir, renderedIndex, briefBytes); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Built %s (%d files)\n", opt.outDir, len(staticAssets)+2)
+	fmt.Fprintf(stdout, "Built %s (%d files)\n", opt.outDir, len(staticAssets)+len(fontAssets)+2)
 	return nil
 }
 
@@ -297,6 +326,26 @@ func validateCSSBytes(name string, raw []byte) error {
 	}
 	if cssURLRE.Match(raw) {
 		return fmt.Errorf("%s references an unapproved CSS url/image function", name)
+	}
+	return nil
+}
+
+func validateFontsCSSBytes(raw []byte) error {
+	if bytes.ContainsRune(raw, '\\') {
+		return errors.New("CSS escapes are not allowed in fonts.css")
+	}
+	if cssImportRE.Match(raw) {
+		return errors.New("fonts.css contains @import")
+	}
+	matches := fontURLCaptureRE.FindAllSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return errors.New("fonts.css must reference local woff2 font files")
+	}
+	for _, m := range matches {
+		u := strings.TrimSpace(string(m[1]))
+		if !localFontURLRE.MatchString(u) {
+			return fmt.Errorf("fonts.css contains unapproved url %q", u)
+		}
 	}
 	return nil
 }
@@ -322,24 +371,27 @@ func validateIndexHTML(rendered string) error {
 	if unsafeMediaTagRE.MatchString(rendered) {
 		return errors.New("rendered index.html contains unapproved media tag")
 	}
+	if inlineStyleRE.MatchString(rendered) {
+		return errors.New("rendered index.html must not contain inline style attributes or <style> blocks")
+	}
 	if externalImgSrcRE.MatchString(rendered) {
 		return errors.New("rendered index.html must not load external image URLs")
 	}
-	if !strings.Contains(rendered, `data-root="."`) || !strings.Contains(rendered, `data-project="eventum"`) {
-		return errors.New(`index.html must bind data-root="." and data-project="eventum"`)
+	if !strings.Contains(rendered, `data-root="."`) || !strings.Contains(rendered, `data-project="eventum"`) || !strings.Contains(rendered, `data-page="index"`) {
+		return errors.New(`index.html must bind data-root=".", data-project="eventum", and data-page="index"`)
 	}
 	if !strings.Contains(rendered, `data-world="eventum"`) || !strings.Contains(rendered, `data-cid-mount="eventum"`) {
 		return errors.New(`index.html must bind data-world="eventum" and data-cid-mount="eventum"`)
 	}
 	for _, asset := range []string{
+		"./fonts.css",
 		"./tokens.css",
 		"./shell.css",
-		"./blueprint.css",
-		"./style.css",
 		"./identity.css",
+		"./style.css",
 		"./ecosystem.js",
-		"./site.js",
 		"./identity.js",
+		"./site.js",
 		"./favicon.svg",
 		"./favicon.png",
 		"./favicon.ico",
@@ -367,15 +419,23 @@ func validateIndexHTML(rendered string) error {
 }
 
 func validateEngineeringHTML(text string) error {
-	if !strings.Contains(text, `data-root="."`) || !strings.Contains(text, `data-project="eventum"`) {
-		return errors.New(`engineering.html must bind data-root="." and data-project="eventum"`)
+	if !strings.Contains(text, `data-root="."`) || !strings.Contains(text, `data-project="eventum"`) || !strings.Contains(text, `data-page="engineering"`) {
+		return errors.New(`engineering.html must bind data-root=".", data-project="eventum", and data-page="engineering"`)
+	}
+	if inlineStyleRE.MatchString(text) {
+		return errors.New("engineering.html must not contain inline style attributes or <style> blocks")
+	}
+	if strings.Contains(text, `href="./style.css"`) {
+		return errors.New("engineering.html must not load homepage style.css")
 	}
 	for _, asset := range []string{
+		"./fonts.css",
 		"./tokens.css",
 		"./shell.css",
 		"./blueprint.css",
-		"./style.css",
+		"./identity.css",
 		"./ecosystem.js",
+		"./identity.js",
 		"./favicon.svg",
 		"./favicon.png",
 		"./favicon.ico",
@@ -400,9 +460,18 @@ func validateEngineeringHTML(text string) error {
 		}
 		seenIDs[m[1]] = true
 	}
+	if !seenIDs["loop"] {
+		return errors.New("engineering.html missing required section id \"loop\"")
+	}
 	for _, plate := range requiredEngineeringPlates {
 		if !strings.Contains(text, fmt.Sprintf(`data-bp-id="%s"`, plate)) {
 			return fmt.Errorf("engineering.html missing blueprint plate %s", plate)
+		}
+	}
+	for k := 1; k <= 26; k++ {
+		cid := fmt.Sprintf("c%d", k)
+		if !seenIDs[cid] {
+			return fmt.Errorf("engineering.html missing numbered note id %q", cid)
 		}
 	}
 	return nil
@@ -444,6 +513,7 @@ func writeDist(siteRoot, outDir, renderedIndex string, briefBytes []byte) error 
 	allowed := map[string]struct{}{
 		"index.html": {},
 		"agents.md":  {},
+		"fonts":      {},
 	}
 	for _, name := range staticAssets {
 		allowed[name] = struct{}{}
@@ -465,6 +535,28 @@ func writeDist(siteRoot, outDir, renderedIndex string, briefBytes []byte) error 
 	}
 	for _, name := range staticAssets {
 		if err := copyFile(filepath.Join(siteRoot, name), filepath.Join(outDir, name)); err != nil {
+			return err
+		}
+	}
+	fontsDir := filepath.Join(outDir, "fonts")
+	if err := os.MkdirAll(fontsDir, 0o755); err != nil {
+		return err
+	}
+	allowedFonts := map[string]struct{}{}
+	for _, rel := range fontAssets {
+		allowedFonts[filepath.Base(rel)] = struct{}{}
+	}
+	if fEntries, err := os.ReadDir(fontsDir); err == nil {
+		for _, entry := range fEntries {
+			if _, ok := allowedFonts[entry.Name()]; !ok || entry.Type()&os.ModeSymlink != 0 {
+				return errors.New("use a clean fonts directory for the static site")
+			}
+		}
+	}
+	for _, rel := range fontAssets {
+		src := filepath.Join(siteRoot, filepath.FromSlash(rel))
+		dst := filepath.Join(outDir, filepath.FromSlash(rel))
+		if err := copyFile(src, dst); err != nil {
 			return err
 		}
 	}

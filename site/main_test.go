@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"html"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/eventum/internal/engine"
 )
 
 func TestBuildAndVerifyRealSite(t *testing.T) {
@@ -38,7 +41,7 @@ func TestBuildAndVerifyRealSite(t *testing.T) {
 		t.Fatalf("second build failed: %v", err)
 	}
 
-	expected := append([]string{"agents.md", "index.html"}, staticAssets...)
+	expected := append([]string{"agents.md", "fonts", "index.html"}, staticAssets...)
 	sort.Strings(expected)
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
@@ -51,6 +54,24 @@ func TestBuildAndVerifyRealSite(t *testing.T) {
 	sort.Strings(got)
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("dist files mismatch:\n got: %v\nwant: %v", got, expected)
+	}
+
+	var expectedFonts []string
+	for _, rel := range fontAssets {
+		expectedFonts = append(expectedFonts, filepath.Base(rel))
+	}
+	sort.Strings(expectedFonts)
+	fontEntries, err := os.ReadDir(filepath.Join(outDir, "fonts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotFonts []string
+	for _, e := range fontEntries {
+		gotFonts = append(gotFonts, e.Name())
+	}
+	sort.Strings(gotFonts)
+	if strings.Join(gotFonts, ",") != strings.Join(expectedFonts, ",") {
+		t.Fatalf("dist/fonts mismatch:\n got: %v\nwant: %v", gotFonts, expectedFonts)
 	}
 
 	gotAgents, err := os.ReadFile(filepath.Join(outDir, "agents.md"))
@@ -79,13 +100,15 @@ func TestBuildAndVerifyRealSite(t *testing.T) {
 		`data-world="eventum"`,
 		`data-cid-mount="eventum"`,
 		`id="cid-eventum-mount"`,
+		`id="loop"`,
+		`./fonts.css`,
 		`./identity.css`,
 		`./identity.js`,
 		`./favicon.png`,
 		`./favicon.ico`,
 	} {
 		if !strings.Contains(idxStr, needle) {
-			t.Fatalf("dist/index.html missing required identity marker %q", needle)
+			t.Fatalf("dist/index.html missing required marker %q", needle)
 		}
 	}
 
@@ -114,6 +137,44 @@ func TestBuildAndVerifyRealSite(t *testing.T) {
 			t.Fatalf("dist/%s is not a valid SVG", dev)
 		}
 	}
+
+	// Verify embedded golden scenario digests in site/site.js and engineering.html
+	// match live engine.Simulate output on examples/scenarios.json.
+	repoRoot := filepath.Dir(siteDir)
+	rawReg, err := os.ReadFile(filepath.Join(repoRoot, "examples", "registry.json"))
+	if err != nil {
+		t.Fatalf("read examples/registry.json: %v", err)
+	}
+	rawScen, err := os.ReadFile(filepath.Join(repoRoot, "examples", "scenarios.json"))
+	if err != nil {
+		t.Fatalf("read examples/scenarios.json: %v", err)
+	}
+	results, traces, err := engine.Simulate(context.Background(), rawReg, rawScen)
+	if err != nil {
+		t.Fatalf("engine.Simulate: %v", err)
+	}
+	if len(results) != 6 || len(traces) != 6 {
+		t.Fatalf("expected 6 golden scenarios, got %d results / %d traces", len(results), len(traces))
+	}
+	siteJS, err := os.ReadFile(filepath.Join(outDir, "site.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engHTML, err := os.ReadFile(filepath.Join(outDir, "engineering.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tr := range traces {
+		if len(results[i].Mismatches) != 0 {
+			t.Fatalf("scenario %s had mismatches: %v", tr.CaseID, results[i].Mismatches)
+		}
+		if !bytes.Contains(siteJS, []byte(tr.FinalStateDigest)) {
+			t.Fatalf("dist/site.js missing live trace digest %s for %s", tr.FinalStateDigest, tr.CaseID)
+		}
+		if !bytes.Contains(engHTML, []byte(tr.FinalStateDigest)) {
+			t.Fatalf("dist/engineering.html missing live trace digest %s for %s", tr.FinalStateDigest, tr.CaseID)
+		}
+	}
 }
 
 func TestGuardrailsRejectUnsafeContent(t *testing.T) {
@@ -129,6 +190,12 @@ func TestGuardrailsRejectUnsafeContent(t *testing.T) {
 	if err := validateCSSBytes("style.css", []byte(`@import "x.css";`)); err == nil {
 		t.Fatal("expected CSS @import to be rejected")
 	}
+	if err := validateFontsCSSBytes([]byte(`@font-face{src:url("https://fonts.gstatic.com/a.woff2")}`)); err == nil {
+		t.Fatal("expected external font URL to be rejected")
+	}
+	if err := validateFontsCSSBytes([]byte(`@font-face{src:url("fonts/anton.woff2") format("woff2")}`)); err != nil {
+		t.Fatalf("local font URL should be allowed: %v", err)
+	}
 	if err := validateNoExternalAssets("index.html", `<script src="https://cdn.example.com/x.js"></script>`); err == nil {
 		t.Fatal("expected external script URL to be rejected")
 	}
@@ -143,6 +210,14 @@ func TestGuardrailsRejectUnsafeContent(t *testing.T) {
 	tmp := t.TempDir()
 	for _, f := range append([]string{"index.html", "agents.md"}, staticAssets...) {
 		if err := copyFile(filepath.Join(siteDir, f), filepath.Join(tmp, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "fonts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range fontAssets {
+		if err := copyFile(filepath.Join(siteDir, filepath.FromSlash(rel)), filepath.Join(tmp, filepath.FromSlash(rel))); err != nil {
 			t.Fatal(err)
 		}
 	}

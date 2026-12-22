@@ -1,6 +1,6 @@
-# Eventum — Agent Brief
+# Eventum: Agent Brief
 
-> Durable graph-of-graphs orchestration and evidence-maintained knowledge for Catena (`github.com/WillBeebe/eventum`).
+> Durable graph-of-graphs orchestration and evidence-maintained knowledge for Catena (`github.com/WillBeebe/eventum`, newest tag `v0.1.1`; Nectere 2.0.0 and Catena 1.0.1 use `v0.1.0`).
 
 ## Core Semantics
 
@@ -9,13 +9,19 @@ Eventum separates two distinct operator intents in an explicit, operator-owned `
 1. **React once per fact:** Durable event ingress (RFC 8785 JCS canonicalization + deduplication), parallel workflow steps, correlation joins, and UTC cron schedules (`skip`, `coalesce`, `catch_up`) with fail-closed `clock_regression` halts.
 2. **Maintain a condition:** Selective frontier revalidation of a local `vestigium/v1` evidence DAG, `moving-input` stale-result supersession fencing, two-store `SIGKILL` recovery (`postimage_observed`), and `requires_fresh` workflow guards.
 
+## The Thinking Loop & 15-Second Review Watch
+
+- In Nectere 2.0.0, the thinking loop (`TurnLoop`, `internal/turnloop/*`) runs after every model turn (and five other triggers) without calling a model, committing its decision row, sorted `action_outbox` rows, and swarm cursor in one SQLite WAL transaction (`CommitDecisionAndOutbox`) before calling any actuator.
+- Eventum (`reviewwatch` + `adapter/nectere/review_port.go`) runs **beside** the thinking loop inside `dag-runner` (`cmd/dag-runner/eventum_reconciler.go`), not inside it: a 15-second sweep over `<data>/eventum/reviewwatch.db`, reading pages of 128 events up to 4,096 retained events, falling back to `SnapshotReviews` on cursor gaps, and persisting conditional repair intents before `LookupRepair`.
+- `reviewwatch` never blocks review submission or settlement; disable it with `NECTERE_DISABLE_EVENTUM_RECONCILER=1`. `v0.1.1` skips the write when a sweep finds nothing, retires obligations from older generations, and adds `PruneDecisionLogs`.
+
 ## Hard Architectural Boundaries
 
-- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, `modernc.org/sqlite v1.64.0` (`WAL` + `synchronous=FULL` + `foreign_keys=ON`), `vestigium`, `golang.org/x/sys`. Zero external broker, hosted service, model key, or GPU required.
+- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, 4 direct dependencies (`modernc.org/sqlite v1.64.0`, `vestigium`, `nexum/v3 v3.7.0`, `golang.org/x/sys`). Zero external broker, hosted service, model key, or GPU required.
 - **Events carry data, never executable instructions:** Pipelines, verification rules, quotas, and budgets live strictly in the operator-owned registry.
 - **Process completion is never evidence of acceptance:** Targets requiring `verify: "accepted"` fail closed unless an explicit `ProofVerifier` verifies the signed handoff.
-- **Two-peer federation (`E18` / `C16`) is disabled by default:** `adapter/comlink` (`eventum.federation/v1`) is an opt-in local preview (`Enabled=false` fails closed with `capability_missing`).
-- **Memoria & Cogitamus remain strictly advisory:** Eventum's kernel has zero dependency on predictive memory or model routing; any future advisory recommendation is recorded before use and can never confer permissions or overwrite evidence.
+- **Conformance scope:** Local v1 conformance gates `C01`–`C15` pass 15 of 15 (including real OS `SIGKILL` crash tests across all 11 `FaultPoint` boundaries plus cross-process `flock`). Gate `C16` (M4 two-peer Comlink federation, `adapter/comlink`) is an opt-in preview disabled by default (`Config.Enabled == false` fails closed with `unsupported` / `capability_missing`).
+- **Memoria & Cogitamus remain strictly advisory:** Eventum's kernel has zero dependency on predictive memory or model routing. No independent security audit has been completed, and the independent two-person pilot is still outstanding.
 
 ## Quick Verification Commands
 
@@ -24,9 +30,12 @@ Eventum separates two distinct operator intents in an explicit, operator-owned `
 go run ./cmd/eventum validate --registry examples/registry.json --offline
 go run ./cmd/eventum simulate --cases examples/scenarios.json
 
+# Build and verify the static site (self-hosted fonts, live scenario digest parity)
+go run ./site
+go test -count=1 ./site
+
 # Full conformance (C01-C15), crash, race, and pure-Go suites
 go test -count=1 ./...
-go test -race -count=1 ./...
 CGO_ENABLED=0 go test -count=1 ./...
 ```
 
@@ -39,7 +48,7 @@ CGO_ENABLED=0 go test -count=1 ./...
 
 ## Documentation & Links
 
-- Repository: `https://github.com/WillBeebe/eventum`
-- Catena Collection: `https://catena.fyi/` · Atlas: `https://catena.fyi/eventum/`
-- Vestigium Evidence DAG: `https://vestigium.fyi/` · Nectere: `https://nectere.fyi/` · Nexum: `https://nexum.fyi/`
+- Homepage: `https://eventum.fyi/` · Engineering: `https://eventum.fyi/engineering.html`
+- Repository: `https://github.com/WillBeebe/eventum` · Newest tag: `https://github.com/WillBeebe/eventum/tree/v0.1.1`
+- Thinking loop: `https://eventum.fyi/#loop` · `https://nectere.fyi/#loop`
 - Qualification & Capability Gaps: `docs/qualification.md`, `docs/compatibility.md`, `docs/federation.md`

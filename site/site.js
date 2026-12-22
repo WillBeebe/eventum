@@ -1,663 +1,265 @@
-/* Eventum interactive 6-scenario simulator, conformance filter & brief copy */
+/* Eventum homepage demos:
+   1. The review watch. Same rules as reviewwatch/reconciler.go and eventum_reconciler.go:
+      bookmark, pages of 128, skip what was seen, full picture when too far behind.
+   2. Six recorded runs from examples/scenarios.json.
+   3. Which tests to show.
+   4. "Copied" message for the agent briefing. */
 (function () {
   "use strict";
 
-  var SCENARIOS = {
-    "moving-input": {
-      title: "Moving-Input Supersession Fencing",
-      subtitle: "Source moves 7 -> 8 -> 9 mid-flight; stale check-compat:1 is fenced as superseded while cost stays untouched at r1.",
-      digest: "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
-      mode: "dag",
-      steps: [
-        {
-          op: "revise(source: r7 -> r8)",
-          note: "Trusted writer updates source to revision 8; Vestigium marks build, compat, and assessment stale. Eventum launches only the ready frontier (check-build:1, check-compat:1). Cost stays fresh.",
-          starts: ["check-build", "check-compat"],
-          outcome: "frontier_dispatched",
-          revs: { source: 8, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: ["build", "compat", "assessment"],
-          quarantined: [],
-          active: ["check-build:1", "check-compat:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "sweep()",
-          note: "Safety sweep inspects graph & timers: frontier repairs already in flight, so zero duplicate dispatches are emitted.",
-          starts: [],
-          outcome: "deduplicated",
-          revs: { source: 8, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: ["build", "compat", "assessment"],
-          quarantined: [],
-          active: ["check-build:1", "check-compat:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-build:1)",
-          note: "Verified build handoff applies cleanly to Vestigium (build -> r2). Assessment still waits on compat.",
-          starts: [],
-          outcome: "applied",
-          revs: { source: 8, build: 2, compat: 1, assessment: 1, cost: 1 },
-          stale: ["compat", "assessment"],
-          quarantined: [],
-          active: ["check-compat:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "revise(source: r8 -> r9)",
-          note: "Source moves again while check-compat:1 (targeting r8) is still running! Build becomes stale again -> check-build:2 dispatched immediately.",
-          starts: ["check-build"],
-          outcome: "input_advanced",
-          revs: { source: 9, build: 2, compat: 1, assessment: 1, cost: 1 },
-          stale: ["build", "compat", "assessment"],
-          quarantined: [],
-          active: ["check-build:2", "check-compat:1 (r8)"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-compat:1)",
-          note: "check-compat:1 finishes for source r8, but source is now r9. Eventum fences it as SUPERSEDED (not failed, not written!) and dispatches check-compat:2 against r9.",
-          starts: ["check-compat"],
-          outcome: "superseded",
-          revs: { source: 9, build: 2, compat: 1, assessment: 1, cost: 1 },
-          stale: ["build", "compat", "assessment"],
-          quarantined: [],
-          active: ["check-build:2", "check-compat:2"],
-          superseded: ["check-compat:1"],
-          wfState: "superseded_fenced"
-        },
-        {
-          op: "accept(check-compat:2)",
-          note: "Verified compat result for r9 applies (compat -> r2). Assessment still waits for check-build:2.",
-          starts: [],
-          outcome: "applied",
-          revs: { source: 9, build: 2, compat: 2, assessment: 1, cost: 1 },
-          stale: ["build", "assessment"],
-          quarantined: [],
-          active: ["check-build:2"],
-          superseded: ["check-compat:1"],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-build:2)",
-          note: "Verified build result for r9 applies (build -> r3). Both direct dependencies are fresh -> Eventum dispatches check-assessment:1.",
-          starts: ["check-assessment"],
-          outcome: "frontier_unlocked",
-          revs: { source: 9, build: 3, compat: 2, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1"],
-          superseded: ["check-compat:1"],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-assessment:1)",
-          note: "Assessment updates to r2 against source r9, build r3, compat r2. Zero stale claims remain; unrelated cost stayed untouched at r1.",
-          starts: [],
-          outcome: "converged",
-          revs: { source: 9, build: 3, compat: 2, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: ["check-compat:1"],
-          wfState: "fresh"
-        }
-      ]
-    },
-    "join": {
-      title: "Correlated Fact Join Across Duplicates & Restart",
-      subtitle: "Duplicate build b42 is deduplicated; lint and test run in parallel, survive restart, and unlock report exactly once.",
-      digest: "8cd6f3c31256cffcd7073ee794a7eb929de1c691e919cb6436c613dc18682e9d",
-      mode: "workflow",
-      steps: [
-        {
-          op: "publish(build.accepted id=b42)",
-          note: "Journal commits b42 (RFC 8785 JCS identity) and persists outbox commands for parallel steps lint:1 and test:1.",
-          starts: ["lint", "test"],
-          outcome: "dispatched",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["lint:1", "test:1"],
-          superseded: [],
-          wfState: "running"
-        },
-        {
-          op: "publish(build.accepted id=b42) [duplicate]",
-          note: "Redelivered b42 hits ingress idempotency constraint -> zero new workflow instance and zero duplicate starts.",
-          starts: [],
-          outcome: "deduplicated",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["lint:1", "test:1"],
-          superseded: [],
-          wfState: "running"
-        },
-        {
-          op: "accept(lint:1)",
-          note: "lint:1 verified acceptance recorded for b42. Join barrier still requires test:1 before unlocking summarize -> report.",
-          starts: [],
-          outcome: "join_waiting",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["test:1"],
-          superseded: [],
-          wfState: "waiting_join"
-        },
-        {
-          op: "accept(lint:1) [duplicate receipt]",
-          note: "Duplicate acceptance receipt for lint:1 ignored cleanly; join state unchanged.",
-          starts: [],
-          outcome: "deduplicated",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["test:1"],
-          superseded: [],
-          wfState: "waiting_join"
-        },
-        {
-          op: "restart() [daemon reload]",
-          note: "Cold reopen from SQLite WAL restores exact join progress and active handle for test:1 with zero re-sends.",
-          starts: [],
-          outcome: "recovered",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["test:1"],
-          superseded: [],
-          wfState: "waiting_join"
-        },
-        {
-          op: "accept(test:1)",
-          note: "Both lint and test are now accepted for b42 -> join barrier unlocks and dispatches report:1.",
-          starts: ["report"],
-          outcome: "join_unlocked",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["report:1"],
-          superseded: [],
-          wfState: "running"
-        },
-        {
-          op: "accept(report:1)",
-          note: "report:1 verified acceptance settles audit workflow for b42 to terminal succeeded.",
-          starts: [],
-          outcome: "workflow_succeeded",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: [],
-          wfState: "succeeded"
-        }
-      ]
-    },
-    "expiry": {
-      title: "Exact-Equality UTC Expiry Across Restart",
-      subtitle: "Assessment has a 21,600s TTL; +21,599s does nothing, +1s triggers selective repair, surviving restart cleanly.",
-      digest: "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
-      mode: "dag",
-      steps: [
-        {
-          op: "advance(+21,599s)",
-          note: "One second before assessment TTL (21,600s): exact equality (now >= expiry) has not been reached; zero dispatches.",
-          starts: [],
-          outcome: "still_fresh",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: [],
-          wfState: "fresh"
-        },
-        {
-          op: "advance(+1s) [now == expiry]",
-          note: "Exact equality reached -> assessment marked stale; Eventum launches check-assessment:1 without touching upstream build/compat/cost.",
-          starts: ["check-assessment"],
-          outcome: "expiry_triggered",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "restart() [daemon reload]",
-          note: "Durable maintenance record and timer generation survive restart with zero duplicate check-assessment starts.",
-          starts: [],
-          outcome: "recovered",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-assessment:1)",
-          note: "Verified refresh applies cleanly (assessment -> r2) with a fresh 21,600s TTL.",
-          starts: [],
-          outcome: "converged",
-          revs: { source: 7, build: 1, compat: 1, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: [],
-          wfState: "fresh"
-        }
-      ]
-    },
-    "revocation": {
-      title: "Root Revocation & Fail-Closed Quarantine",
-      subtitle: "Revoking source quarantines every transitive dependent; guarded daily workflow blocks fail-closed instead of auto-unrevoking.",
-      digest: "d1a60561d8ad3c6e69d9fd918853b502c363d7f6af7cb5b27a0e4cbbc57a97c2",
-      mode: "dag",
-      steps: [
-        {
-          op: "revoke(source)",
-          note: "Revocation transitively quarantines source, build, compat, and assessment. Eventum never auto-unrevokes -> zero repair starts. Cost stays fresh.",
-          starts: [],
-          outcome: "quarantined",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: ["source", "build", "compat", "assessment"],
-          active: [],
-          superseded: [],
-          wfState: "quarantined"
-        },
-        {
-          op: "trigger_daily() [requires_fresh: assessment]",
-          note: "Daily workflow checks assessment guard at dispatch: target is quarantined -> workflow transitions to blocked fail-closed.",
-          starts: [],
-          outcome: "workflow_blocked",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: [],
-          quarantined: ["source", "build", "compat", "assessment"],
-          active: [],
-          superseded: [],
-          wfState: "blocked"
-        }
-      ]
-    },
-    "after-write": {
-      title: "SIGKILL After Graph Commit (Two-Store Recovery)",
-      subtitle: "Process crashes between Vestigium JSON commit and SQLite journal confirmation; restart observes postimage at r2 without double-incrementing.",
-      digest: "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
-      mode: "dag",
-      steps: [
-        {
-          op: "advance(+21,600s)",
-          note: "Assessment expires at exact TTL -> check-assessment:1 dispatched.",
-          starts: ["check-assessment"],
-          outcome: "expiry_triggered",
-          revs: { source: 7, build: 1, compat: 1, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "accept(check-assessment:1) + SIGKILL(after_graph_commit)",
-          note: "Vestigium JSON commits assessment r2 atomically, then OS SIGKILL kills Eventum BEFORE SQLite records apply completion!",
-          starts: [],
-          outcome: "crash_after_graph_commit",
-          revs: { source: 7, build: 1, compat: 1, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["apply_pending:assessment"],
-          superseded: [],
-          wfState: "crashed"
-        },
-        {
-          op: "restart() [postimage_observed]",
-          note: "Recovery compares pending apply intent digest against on-disk Vestigium postimage -> confirms r2 cleanly via postimage_observed (zero re-apply, zero double-increment!).",
-          starts: [],
-          outcome: "postimage_observed",
-          revs: { source: 7, build: 1, compat: 1, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: [],
-          wfState: "fresh"
-        },
-        {
-          op: "restart() [idempotency check]",
-          note: "Second restart confirms stable r2 state and identical 1..LatestSeq prefix replay digest.",
-          starts: [],
-          outcome: "idempotent",
-          revs: { source: 7, build: 1, compat: 1, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: [],
-          superseded: [],
-          wfState: "fresh"
-        }
-      ]
-    },
-    "guard": {
-      title: "Guarded Workflow (requires_fresh Hold & Resume)",
-      subtitle: "Daily report requires fresh assessment; holds in waiting while check-assessment repairs, then resumes automatically.",
-      digest: "73b131c796e2f8c452d08e5fd0edd0768c0ecf1083a54b388a9526e542ee2238",
-      mode: "dag",
-      steps: [
-        {
-          op: "revise(build: r1 -> r2)",
-          note: "Build updates to r2 -> downstream assessment becomes stale and Eventum dispatches check-assessment:1.",
-          starts: ["check-assessment"],
-          outcome: "repair_started",
-          revs: { source: 7, build: 2, compat: 1, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1"],
-          superseded: [],
-          wfState: "maintaining"
-        },
-        {
-          op: "trigger_daily() [requires_fresh: assessment]",
-          note: "Daily cron fires while assessment is stale -> guard coalesces onto the active repair and parks daily workflow in waiting.",
-          starts: [],
-          outcome: "guard_waiting",
-          revs: { source: 7, build: 2, compat: 1, assessment: 1, cost: 1 },
-          stale: ["assessment"],
-          quarantined: [],
-          active: ["check-assessment:1", "daily (waiting)"],
-          superseded: [],
-          wfState: "waiting"
-        },
-        {
-          op: "accept(check-assessment:1)",
-          note: "Assessment refreshes to r2 -> guard re-evaluates fresh evidence at dispatch and resumes daily workflow to launch report:1!",
-          starts: ["report"],
-          outcome: "guard_resumed",
-          revs: { source: 7, build: 2, compat: 1, assessment: 2, cost: 1 },
-          stale: [],
-          quarantined: [],
-          active: ["report:1"],
-          superseded: [],
-          wfState: "resumed"
-        }
-      ]
-    }
-  };
+  var SCENARIOS = {"moving-input":{"title":"It changed again mid-check","subtitle":"The source moves from version 7 to 8, and then to 9 while a check is still running.","digest":"74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b","steps":[{"op":"The source changes to version 8","note":"Three facts are now out of date. Eventum starts the two checks that can run right away. The assessment needs both, so it waits. Cost isn’t touched.","running":["build check","compat check"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":8},"stale":["assessment","build","compat"],"gone":[]},{"op":"Eventum looks again","note":"Both checks are already running, so it starts nothing new.","running":["build check","compat check"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":8},"stale":["assessment","build","compat"],"gone":[]},{"op":"The build check comes back","note":"Build is current again. The assessment is still waiting for compat.","running":["compat check"],"revs":{"assessment":1,"build":2,"compat":1,"cost":1,"source":8},"stale":["assessment","compat"],"gone":[]},{"op":"The source changes again, to version 9","note":"Build is out of date once more, so a second build check starts. The compat check is still looking at version 8.","running":["second build check","compat check, on version 8"],"revs":{"assessment":1,"build":2,"compat":1,"cost":1,"source":9},"stale":["assessment","build","compat"],"gone":[]},{"op":"The compat check comes back too late","note":"It looked at version 8, and the source is now at 9. Eventum throws that answer away and starts a new check.","running":["second build check","second compat check"],"revs":{"assessment":1,"build":2,"compat":1,"cost":1,"source":9},"stale":["assessment","build","compat"],"gone":[]},{"op":"The second compat check comes back","note":"This one looked at version 9, so it counts.","running":["second build check"],"revs":{"assessment":1,"build":2,"compat":2,"cost":1,"source":9},"stale":["assessment","build"],"gone":[]},{"op":"The second build check comes back","note":"Everything the assessment needs is current, so its check starts.","running":["assessment check"],"revs":{"assessment":1,"build":3,"compat":2,"cost":1,"source":9},"stale":["assessment"],"gone":[]},{"op":"The assessment is current","note":"Every fact now matches version 9 of the source. Cost was never touched.","running":[],"revs":{"assessment":2,"build":3,"compat":2,"cost":1,"source":9},"stale":[],"gone":[]}]},"join":{"title":"The same news twice","subtitle":"A build finishes, and the news arrives twice. This one is about jobs, so the facts stay as they are.","digest":"8cd6f3c31256cffcd7073ee794a7eb929de1c691e919cb6436c613dc18682e9d","steps":[{"op":"Build 42 is finished","note":"Eventum writes that down first. Then it starts two jobs side by side, lint and test.","running":["lint","test"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"The same news arrives again","note":"It already has that one. Nothing new starts.","running":["lint","test"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"Lint is done","note":"The report needs both, so it waits for the tests.","running":["test"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"Lint says it’s done again","note":"Already counted. Nothing changes.","running":["test"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"Eventum is restarted","note":"It reads its own notes, sees the tests are still running, and doesn’t start them twice.","running":["test"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"The tests are done","note":"Both answers are in, so the report starts.","running":["report"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"The report is done","note":"That’s everything owed for build 42, and each job ran once.","running":[],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]}]},"expiry":{"title":"It got too old","subtitle":"The assessment is good for six hours. After that it needs a fresh look.","digest":"74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b","steps":[{"op":"One second to go","note":"It’s still good, so nothing starts.","running":[],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"Six hours exactly","note":"The assessment is out of date. Eventum starts one check and leaves the other facts alone.","running":["assessment check"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":["assessment"],"gone":[]},{"op":"Eventum is restarted","note":"The check is still on its list, so it isn’t started twice.","running":["assessment check"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":["assessment"],"gone":[]},{"op":"The check comes back","note":"The assessment is current, with another six hours on the clock.","running":[],"revs":{"assessment":2,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]}]},"revocation":{"title":"Someone took it back","subtitle":"The source is withdrawn, so nothing built on it can be trusted. We test this with a stand-in, because Vestigium, which keeps the facts, can’t withdraw one live yet.","digest":"d1a60561d8ad3c6e69d9fd918853b502c363d7f6af7cb5b27a0e4cbbc57a97c2","steps":[{"op":"The source is withdrawn","note":"Build, compat and the assessment go with it. Eventum starts nothing, because a check can’t make a withdrawn fact good again.","running":[],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":["assessment","build","compat","source"],"gone":["assessment","build","compat","source"]},{"op":"The daily report comes due","note":"It needs the assessment, so it’s blocked. It doesn’t go out with a bad answer.","running":[],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":["assessment","build","compat","source"],"gone":["assessment","build","compat","source"]}]},"after-write":{"title":"The power went out","subtitle":"The new answer was saved, but the plug was pulled before Eventum could tick it off.","digest":"74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b","steps":[{"op":"Six hours are up","note":"The assessment is out of date, so its check starts.","running":["assessment check"],"revs":{"assessment":1,"build":1,"compat":1,"cost":1,"source":7},"stale":["assessment"],"gone":[]},{"op":"The answer is saved, then the power goes","note":"The new answer is in the facts file. Eventum’s own notes don’t say so yet.","running":[],"revs":{"assessment":2,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"Eventum starts again","note":"It compares its notes with the file, sees the answer is already there, and ticks it off. Nothing is written twice.","running":[],"revs":{"assessment":2,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]},{"op":"One more restart","note":"Same result. There’s nothing left to do.","running":[],"revs":{"assessment":2,"build":1,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]}]},"guard":{"title":"Hold the report","subtitle":"The daily report needs a current assessment, and it comes due while that’s out of date.","digest":"73b131c796e2f8c452d08e5fd0edd0768c0ecf1083a54b388a9526e542ee2238","steps":[{"op":"Build changes","note":"That puts the assessment out of date, so its check starts.","running":["assessment check"],"revs":{"assessment":1,"build":2,"compat":1,"cost":1,"source":7},"stale":["assessment"],"gone":[]},{"op":"The daily report comes due","note":"A check is already running. The report waits for that one, and doesn’t start another.","running":["assessment check","daily report, waiting"],"revs":{"assessment":1,"build":2,"compat":1,"cost":1,"source":7},"stale":["assessment"],"gone":[]},{"op":"The assessment is current","note":"Eventum looks at it once more, and then the report starts.","running":["report"],"revs":{"assessment":2,"build":2,"compat":1,"cost":1,"source":7},"stale":[],"gone":[]}]}};
 
-  var currentKey = "moving-input";
-  var currentStep = 0;
-  var playTimer = null;
+  function qs(sel, root) { return (root || document).querySelector(sel); }
+  function qsa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
-  function qs(sel, root) {
-    return (root || document).querySelector(sel);
-  }
-  function qsa(sel, root) {
-    return Array.prototype.slice.call((root || document).querySelectorAll(sel));
-  }
+  function set(sel, text) { var el = qs(sel); if (el) el.textContent = text; }
 
-  function stopPlay() {
-    if (playTimer) {
-      window.clearInterval(playTimer);
-      playTimer = null;
-    }
-    var btn = qs("#evt-sim-play");
-    if (btn) btn.textContent = "Auto-Play";
-  }
+  /* 1. The review watch */
+  function initReviewWatch() {
+    var root = qs("#rw-demo");
+    if (!root) return;
+    var MAX_RETAINED = 4096, PAGE_SIZE = 128;
+    var kind = "slot_opened", alive, sweeps, high, low, events, review, bookmark, seen, state, title, why;
 
-  function styleNode(id, state, rev) {
-    var box = qs("#dag-node-" + id);
-    var revEl = qs("#dag-rev-" + id);
-    var stEl = qs("#dag-st-" + id);
-    if (!box || !revEl || !stEl) return;
+    var STATES = {
+      noop_unwitnessed: "hasn\u2019t opened yet",
+      probe_scheduled: "waiting for the reviewer",
+      noop_terminal: "finished",
+      safety_hold: "on hold, because someone objected",
+      repair_pending: "reviewer missing, repair written down"
+    };
 
-    var stroke = "#7ee2b8";
-    var fill = "#1b2a25";
-    var badgeColor = "#7ee2b8";
-    var label = "FRESH";
-
-    if (state === "quarantined") {
-      stroke = "#f05a3e";
-      fill = "#2d1714";
-      badgeColor = "#f7a190";
-      label = "QUARANTINED";
-    } else if (state === "stale") {
-      stroke = "#f4c22d";
-      fill = "#2d2612";
-      badgeColor = "#f4c22d";
-      label = "STALE";
-    } else if (state === "untouched") {
-      stroke = "#7d847e";
-      fill = "#1d2322";
-      badgeColor = "#c7c3b2";
-      label = "UNTOUCHED";
+    function start() {
+      alive = true; sweeps = 0; high = 0; low = 1; events = []; bookmark = 0; seen = {}; state = "noop_unwitnessed";
+      review = { opened: false, approved: false, dissented: false, lost: false, settled: false };
+      title = "All quiet.";
+      why = "Send an update and the watch hears about it. Then try losing the alert, or stopping the watch.";
     }
 
-    box.setAttribute("stroke", stroke);
-    box.setAttribute("fill", fill);
-    revEl.textContent = "r" + String(rev);
-    stEl.textContent = label;
-    stEl.setAttribute("fill", badgeColor);
-  }
-
-  function renderSimulator() {
-    var sc = SCENARIOS[currentKey];
-    if (!sc) return;
-    if (currentStep < 0) currentStep = 0;
-    if (currentStep >= sc.steps.length) currentStep = sc.steps.length - 1;
-    var step = sc.steps[currentStep];
-
-    qsa("[data-evt-scenario]").forEach(function (btn) {
-      var on = btn.getAttribute("data-evt-scenario") === currentKey;
-      btn.setAttribute("aria-selected", String(on));
-    });
-
-    var titleEl = qs("#evt-sim-title");
-    var subEl = qs("#evt-sim-sub");
-    if (titleEl) titleEl.textContent = sc.title;
-    if (subEl) subEl.textContent = sc.subtitle;
-
-    // Update SVG claim nodes
-    ["source", "build", "compat", "assessment", "cost"].forEach(function (id) {
-      var st = "fresh";
-      if (step.quarantined.indexOf(id) !== -1) st = "quarantined";
-      else if (step.stale.indexOf(id) !== -1) st = "stale";
-      else if (id === "cost") st = "untouched";
-      styleNode(id, st, step.revs[id]);
-    });
-
-    var activeSvg = qs("#dag-active-text");
-    if (activeSvg) {
-      activeSvg.textContent = step.active.length
-        ? "DISPATCHED / ACTIVE: " + step.active.join(" · ")
-        : "ACTIVE RUNS: none (quiescent)";
-    }
-    var supSvg = qs("#dag-super-text");
-    if (supSvg) {
-      if (step.superseded.length) {
-        supSvg.textContent = "FENCED SUPERSEDED: " + step.superseded.join(", ") + " (not applied)";
-        supSvg.setAttribute("fill", "#f05a3e");
-      } else {
-        supSvg.textContent = "STATE: " + step.wfState.toUpperCase() + " · OUTCOME: " + step.outcome;
-        supSvg.setAttribute("fill", "#c7c3b2");
+    // reviewwatch/policy.go: an objection stays on hold whatever comes later
+    function apply(ev) {
+      if (ev.kind === "slot_opened") {
+        if (state === "noop_unwitnessed") state = "probe_scheduled";
+      } else if (ev.kind === "verdict_dissent") {
+        state = "safety_hold";
+      } else if (ev.kind === "attempt_lost") {
+        if (state !== "safety_hold" && state !== "noop_terminal") state = "repair_pending";
+      } else if (state !== "safety_hold") {
+        state = "noop_terminal";
       }
     }
 
-    // Build step timeline list
-    var listEl = qs("#evt-step-list");
-    if (listEl) {
-      listEl.innerHTML = sc.steps.map(function (s, idx) {
-        var cur = idx === currentStep;
-        var badge = s.starts.length
-          ? '<span class="evt-status-tag evt-status-pass">+' + s.starts.join(", ") + "</span>"
-          : '<span class="evt-status-tag">' + s.outcome + "</span>";
-        return (
-          '<button type="button" class="evt-step-btn" data-evt-step="' + idx + '"' +
-          (cur ? ' aria-current="step"' : "") + ">" +
-          '<span class="evt-step-num">' + String(idx + 1).padStart(2, "0") + "</span>" +
-          '<span class="evt-step-main">' +
-            '<span class="evt-step-op">' + s.op + "</span>" +
-            '<span class="evt-step-note">' + (cur ? s.note : (s.starts.length ? "Starts: " + s.starts.join(", ") : "Outcome: " + s.outcome)) + "</span>" +
-          "</span>" +
-          badge +
-          "</button>"
-        );
-      }).join("");
+    // reviewwatch/reconciler.go: syncFromSnapshot
+    function fullPicture() {
+      state = review.dissented ? "safety_hold"
+        : review.settled || review.approved ? "noop_terminal"
+        : review.lost ? "repair_pending"
+        : review.opened ? "probe_scheduled" : "noop_unwitnessed";
+      for (var k = 0; k < events.length; k++) seen[events[k].seq] = true;
+      bookmark = high;
+    }
 
-      qsa("[data-evt-step]", listEl).forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          stopPlay();
-          currentStep = parseInt(btn.getAttribute("data-evt-step"), 10) || 0;
-          renderSimulator();
-        });
+    function look() {
+      if (!alive) {
+        title = "The watch is off. Reviews carry on.";
+        why = "Nobody is waiting for it. Start it again and it picks up where it left off, at update " + bookmark + ".";
+        return;
+      }
+      if (high === 0 || bookmark >= high) {
+        title = "Nothing new.";
+        why = high ? "The watch has already seen all " + high + (high === 1 ? " update." : " updates.") : "No updates have been sent yet.";
+        return;
+      }
+      if (bookmark === 0) {
+        fullPicture();
+        title = "It took a first look.";
+        why = "The watch had no bookmark yet, so it asked for the full picture and saved its place at update " + bookmark + ".";
+        return;
+      }
+      if (bookmark < low - 1) {
+        fullPicture();
+        title = "Too far behind, so it started fresh.";
+        why = "The updates it missed aren\u2019t kept any more. It didn\u2019t guess. It asked for the full picture and saved its place at update " + bookmark + ".";
+        return;
+      }
+      var pending = events.filter(function (e) { return e.seq > bookmark && e.seq >= low; });
+      var pages = Math.max(1, Math.ceil(pending.length / PAGE_SIZE)), count = 0;
+      pending.forEach(function (ev) {
+        if (!seen[ev.seq]) { seen[ev.seq] = true; apply(ev); count += 1; }
+        bookmark = ev.seq;
       });
+      title = "It caught up on " + count + (count === 1 ? " update." : " updates.");
+      why = "It read on from its bookmark and saved its new place, update " + bookmark + "."
+        + (pages > 1 ? " That took " + pages + " pages." : "")
+        + (state === "repair_pending" ? " The reviewer went missing, so it wrote the repair down before trying it." : "")
+        + (state === "safety_hold" ? " Someone objected, and that stays on hold whatever comes later." : "");
     }
 
-    var detailEl = qs("#evt-step-detail");
-    if (detailEl) {
-      detailEl.innerHTML =
-        '<div class="mono" style="font-size:11.5px;font-weight:700;color:var(--cid-accent,var(--ne));margin-bottom:4px;">STEP ' +
-        (currentStep + 1) + " / " + sc.steps.length + " · " + step.op + "</div>" +
-        '<div style="font-size:13.5px;color:var(--cid-ink,var(--fg));line-height:1.55;">' + step.note + "</div>";
+    function send(loseAlert) {
+      high += 1;
+      events.push({ seq: high, kind: kind });
+      if (events.length > MAX_RETAINED) { events.shift(); low = events[0].seq; }
+      review[{ slot_opened: "opened", verdict_approve: "approved", verdict_dissent: "dissented", attempt_lost: "lost", stage_settled: "settled" }[kind]] = true;
+      if (!alive) {
+        title = "Update " + high + " went through anyway.";
+        why = "The watch is off, and the review didn\u2019t wait for it. Start the watch to see it catch up.";
+      } else if (loseAlert) {
+        title = "The alert got lost.";
+        why = "Update " + high + " is saved, but the watch hasn\u2019t heard about it. Wait 15 seconds.";
+      } else {
+        look();
+      }
     }
 
-    var digestEl = qs("#evt-sim-digest");
-    if (digestEl) {
-      digestEl.textContent = sc.digest;
+    function render() {
+      set("#rw-verdict", title);
+      set("#rw-why", why);
+      set("#rw-state", STATES[state]);
+      set("#rw-status", alive ? "running" + (sweeps ? ", " + sweeps * 15 + " seconds on" : "") : "stopped");
+      set("#rw-reviews-n", String(high));
+      set("#rw-watch-n", String(bookmark));
+      set("#rw-watch-sub", alive ? "updates seen" : "stopped");
+      set("#rw-kill", alive ? "Stop the watch" : "Start the watch");
+      var r = qs("#rw-reviews-gear"), w = qs("#rw-watch-gear");
+      if (r) r.setAttribute("transform", "rotate(" + (high % 26) * 7 + " 118 108)");
+      if (w) w.setAttribute("transform", "rotate(" + (bookmark % 26) * -7 + " 362 108)");
+      var host = qs("#rw-watch");
+      if (host) host.setAttribute("class", "rw-wheel" + (alive ? "" : " is-off"));
     }
 
-    var prevBtn = qs("#evt-sim-prev");
-    var nextBtn = qs("#evt-sim-next");
-    if (prevBtn) prevBtn.disabled = currentStep === 0;
-    if (nextBtn) nextBtn.disabled = currentStep === sc.steps.length - 1;
-  }
+    function on(sel, fn) { qs(sel).addEventListener("click", function () { fn(); render(); }); }
 
-  function initSimulator() {
-    qsa("[data-evt-scenario]").forEach(function (btn) {
+    qsa("[data-rw-kind]", root).forEach(function (btn) {
       btn.addEventListener("click", function () {
-        stopPlay();
-        currentKey = btn.getAttribute("data-evt-scenario");
-        currentStep = 0;
-        renderSimulator();
+        kind = btn.getAttribute("data-rw-kind");
+        qsa("[data-rw-kind]", root).forEach(function (b) { b.setAttribute("aria-pressed", String(b === btn)); });
       });
     });
+    on("#rw-emit", function () { send(false); });
+    on("#rw-drop-wake", function () { send(true); });
+    on("#rw-kill", function () {
+      if (alive) {
+        alive = false;
+        title = "The watch has stopped.";
+        why = "Its bookmark is safe on disk, at update " + bookmark + ". Send a few more updates, then start it again.";
+      } else {
+        alive = true;
+        look();
+      }
+    });
+    on("#rw-sweep", function () { sweeps += 1; look(); });
+    on("#rw-evict", function () {
+      if (high === 0) send(true);
+      high += MAX_RETAINED + 1;
+      low = high - MAX_RETAINED + 1;
+      events = [{ seq: high, kind: kind }];
+      title = "The watch is " + (high - bookmark).toLocaleString("en-US") + " updates behind.";
+      why = "Only the newest 4,096 are kept, so some of what it missed is gone. " + (alive ? "Wait 15 seconds to see what it does." : "Start it again to see what it does.");
+    });
+    on("#rw-reset", start);
 
-    var prevBtn = qs("#evt-sim-prev");
-    var nextBtn = qs("#evt-sim-next");
-    var resetBtn = qs("#evt-sim-reset");
-    var playBtn = qs("#evt-sim-play");
-
-    if (prevBtn) {
-      prevBtn.addEventListener("click", function () {
-        stopPlay();
-        if (currentStep > 0) {
-          currentStep -= 1;
-          renderSimulator();
-        }
-      });
-    }
-    if (nextBtn) {
-      nextBtn.addEventListener("click", function () {
-        stopPlay();
-        var sc = SCENARIOS[currentKey];
-        if (sc && currentStep < sc.steps.length - 1) {
-          currentStep += 1;
-          renderSimulator();
-        }
-      });
-    }
-    if (resetBtn) {
-      resetBtn.addEventListener("click", function () {
-        stopPlay();
-        currentStep = 0;
-        renderSimulator();
-      });
-    }
-    if (playBtn) {
-      playBtn.addEventListener("click", function () {
-        if (playTimer) {
-          stopPlay();
-          return;
-        }
-        var sc = SCENARIOS[currentKey];
-        if (!sc) return;
-        if (currentStep >= sc.steps.length - 1) {
-          currentStep = 0;
-          renderSimulator();
-        }
-        playBtn.textContent = "Pause";
-        playTimer = window.setInterval(function () {
-          var active = SCENARIOS[currentKey];
-          if (!active || currentStep >= active.steps.length - 1) {
-            stopPlay();
-            return;
-          }
-          currentStep += 1;
-          renderSimulator();
-        }, 1600);
-      });
-    }
-
-    renderSimulator();
+    start();
+    render();
   }
 
-  function initConformanceFilter() {
-    var btns = qsa("[data-conf-filter]");
-    var cards = qsa("[data-conf-cat]");
+  /* 2. Six recorded runs */
+  function initSimulator() {
+    var list = qs("#evt-step-list");
+    if (!list) return;
+    var NAMES = { source: "source", build: "build", compat: "compat", assessment: "assessment", cost: "cost" };
+    var key = "moving-input", at = 0, timer = null;
+
+    function names(ids) { return ids.map(function (id) { return NAMES[id] || id; }).join(", "); }
+    function stop() {
+      if (timer) { window.clearInterval(timer); timer = null; }
+      set("#evt-sim-play", "Play");
+    }
+
+    function render() {
+      var run = SCENARIOS[key], step = run.steps[at];
+      qsa("[data-evt-scenario]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-evt-scenario") === key)); });
+      set("#evt-sim-sub", run.subtitle);
+      set("#evt-sim-digest", run.digest);
+      Object.keys(NAMES).forEach(function (id) {
+        var g = qs("#fact-" + id);
+        g.setAttribute("data-state", step.gone.indexOf(id) >= 0 ? "gone" : step.stale.indexOf(id) >= 0 ? "stale" : "current");
+        qs(".fact-ver", g).textContent = String(step.revs[id]);
+      });
+      set("#evt-stale-k", step.gone.length ? "Withdrawn" : "Out of date");
+      set("#evt-stale", names(step.gone.length ? step.gone : step.stale) || "nothing");
+      set("#evt-running", step.running.join(", ") || "nothing");
+
+      var keep = document.activeElement && document.activeElement.getAttribute("data-evt-step");
+      list.textContent = "";
+      run.steps.forEach(function (s, i) {
+        var li = document.createElement("li"), b = document.createElement("button"), op = document.createElement("span");
+        b.type = "button";
+        b.className = "step";
+        b.setAttribute("data-evt-step", String(i));
+        if (i === at) b.setAttribute("aria-current", "step");
+        op.className = "step-op";
+        op.textContent = s.op;
+        b.appendChild(op);
+        if (i === at) {
+          var note = document.createElement("span");
+          note.className = "step-note";
+          note.textContent = s.note;
+          b.appendChild(note);
+        }
+        b.addEventListener("click", function () { stop(); at = i; render(); });
+        li.appendChild(b);
+        list.appendChild(li);
+      });
+      if (keep !== null && keep !== undefined) {
+        var again = qs('[data-evt-step="' + at + '"]', list);
+        if (again) again.focus({ preventScroll: true });
+      }
+      qs("#evt-sim-prev").disabled = at === 0;
+      qs("#evt-sim-next").disabled = at === run.steps.length - 1;
+    }
+
+    qsa("[data-evt-scenario]").forEach(function (b) {
+      b.addEventListener("click", function () { stop(); key = b.getAttribute("data-evt-scenario"); at = 0; render(); });
+    });
+    qs("#evt-sim-prev").addEventListener("click", function () { stop(); if (at > 0) at -= 1; render(); });
+    qs("#evt-sim-next").addEventListener("click", function () { stop(); if (at < SCENARIOS[key].steps.length - 1) at += 1; render(); });
+    qs("#evt-sim-reset").addEventListener("click", function () { stop(); at = 0; render(); });
+    qs("#evt-sim-play").addEventListener("click", function () {
+      if (timer) { stop(); return; }
+      if (at >= SCENARIOS[key].steps.length - 1) at = 0;
+      render();
+      set("#evt-sim-play", "Pause");
+      timer = window.setInterval(function () {
+        if (at >= SCENARIOS[key].steps.length - 1) { stop(); return; }
+        at += 1;
+        render();
+      }, 2600);
+    });
+    render();
+  }
+
+  /* 3. Which tests to show */
+  function initTests() {
+    var btns = qsa("[data-conf-filter]"), rows = qsa("[data-conf-cat]");
     btns.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var filter = btn.getAttribute("data-conf-filter");
-        btns.forEach(function (b) {
-          b.classList.toggle("is-active", b === btn);
-          b.setAttribute("aria-pressed", String(b === btn));
-        });
-        cards.forEach(function (card) {
-          var cat = card.getAttribute("data-conf-cat") || "";
-          card.hidden = filter !== "all" && cat.indexOf(filter) === -1;
-        });
+        var want = btn.getAttribute("data-conf-filter");
+        btns.forEach(function (b) { b.setAttribute("aria-pressed", String(b === btn)); });
+        rows.forEach(function (row) { row.hidden = want !== "all" && row.getAttribute("data-conf-cat") !== want; });
       });
     });
   }
 
-  function initCopyBrief() {
+  /* 4. Agent briefing */
+  function initCopyStatus() {
     var btn = qs("#copy-agent-brief");
-    var ta = qs("#agent-brief-text");
-    var status = qs("#copy-status");
-    if (!btn || !ta) return;
-
-    btn.addEventListener("click", function () {
-      var text = ta.value || "";
-      function finish(msg) {
-        if (status) status.textContent = msg;
-        var orig = btn.textContent;
-        btn.textContent = "Copied";
-        window.setTimeout(function () {
-          btn.textContent = orig;
-        }, 1500);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          finish("Copied Eventum agent brief (" + text.length + " chars).");
-        }, function () {
-          ta.select();
-          try { document.execCommand("copy"); } catch (_e) {}
-          finish("Copied Eventum agent brief.");
-        });
-      } else {
-        ta.select();
-        try { document.execCommand("copy"); } catch (_e) {}
-        finish("Copied Eventum agent brief.");
-      }
-    });
+    if (btn) btn.addEventListener("click", function () { set("#copy-status", "Copied. Paste it into your agent\u2019s session."); });
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    initReviewWatch();
     initSimulator();
-    initConformanceFilter();
-    initCopyBrief();
+    initTests();
+    initCopyStatus();
   });
 })();
