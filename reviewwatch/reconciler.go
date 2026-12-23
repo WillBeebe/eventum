@@ -15,6 +15,7 @@ type Reconciler struct {
 	cfg     Config
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
+	shadow  *recoveryShadowVerifier
 }
 
 // NewReconciler constructs a Reconciler bound to cfg.Store and optional cfg.Port.
@@ -24,8 +25,9 @@ func NewReconciler(cfg Config) (*Reconciler, error) {
 		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "reviewwatch requires non-nil Store")
 	}
 	return &Reconciler{
-		cfg:   cfg,
-		locks: make(map[string]*sync.Mutex),
+		cfg:    cfg,
+		locks:  make(map[string]*sync.Mutex),
+		shadow: newRecoveryShadowVerifier(),
 	}, nil
 }
 

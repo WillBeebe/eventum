@@ -1497,3 +1497,104 @@ func TestConcurrentTargetLaneSerialization_Race(t *testing.T) {
 		t.Fatalf("compat revision after concurrent race = %d, want 2", cRev)
 	}
 }
+
+func TestRecoveryClassifiesAllFourMaterDispositions(t *testing.T) {
+	ctx := context.Background()
+	errCrash := errors.New("injected crash")
+
+	setupCrash := func(t *testing.T, fp contract.FaultPoint) (*testEnv, contract.ApplyIntent) {
+		t.Helper()
+		env := newTestEnv(t)
+		env.clock.Advance(21600 * time.Second)
+		apCrash, err := apply.New(apply.Config{
+			Store: env.store,
+			Clock: env.clock,
+			Faults: faultHookFunc(func(_ context.Context, pt contract.FaultPoint) error {
+				if pt == fp {
+					return errCrash
+				}
+				return nil
+			}),
+		})
+		if err != nil {
+			t.Fatalf("apply.New: %v", err)
+		}
+		req, _, _ := env.makePrepareRequest("assessment", "check-assessment", 21600, true, contract.FixtureEvidenceDigest("assessment", 2), env.clock.Now().UTC())
+		intent, err := apCrash.PrepareIntent(ctx, req)
+		if err != nil {
+			t.Fatalf("PrepareIntent: %v", err)
+		}
+		if _, err := apCrash.Apply(ctx, intent); !errors.Is(err, errCrash) {
+			t.Fatalf("expected crash at %s, got %v", fp, err)
+		}
+		return env, intent
+	}
+
+	t.Run("repair_checkpoint_postimage_observed", func(t *testing.T) {
+		env, _ := setupCrash(t, contract.FaultAfterGraphCommit)
+		st := env.reopenStore()
+		apRec, _ := apply.New(apply.Config{Store: st, Clock: env.clock})
+		recs, err := apRec.Recover(ctx, env.ref, apply.RecoveryOptions{})
+		if err != nil || len(recs) != 1 || recs[0].Retried || recs[0].Outcome.Status != contract.ApplyPostimageObserved {
+			t.Fatalf("Recover = (%+v, err=%v), want RepairCheckpoint -> ApplyPostimageObserved", recs, err)
+		}
+		if got := env.claimOnDisk("assessment").Revision; got != 2 {
+			t.Fatalf("revision mutated to %d, want 2", got)
+		}
+	})
+
+	t.Run("retry_extension_reapplies_preimage", func(t *testing.T) {
+		env, _ := setupCrash(t, contract.FaultBeforeGraphCommit)
+		st := env.reopenStore()
+		apRec, _ := apply.New(apply.Config{Store: st, Clock: env.clock})
+		recs, err := apRec.Recover(ctx, env.ref, apply.RecoveryOptions{})
+		if err != nil || len(recs) != 1 || !recs[0].Retried || recs[0].Outcome.Status != contract.ApplyApplied || recs[0].Outcome.NewRevision != 2 {
+			t.Fatalf("Recover = (%+v, err=%v), want RetryExtension -> retried ApplyApplied", recs, err)
+		}
+	})
+
+	t.Run("hold_diverged_external_advance", func(t *testing.T) {
+		env, _ := setupCrash(t, contract.FaultBeforeGraphCommit)
+		extDigest := contract.FixtureEvidenceDigest("external-diverged", 77)
+		env.reviseOnDisk("assessment", extDigest, 21600*time.Second, env.clock.Now().UTC())
+		st := env.reopenStore()
+		apRec, _ := apply.New(apply.Config{Store: st, Clock: env.clock})
+		recs, err := apRec.Recover(ctx, env.ref, apply.RecoveryOptions{})
+		if err != nil || len(recs) != 1 || recs[0].Retried || recs[0].Outcome.Status != contract.ApplyUnknown || recs[0].Outcome.Reason != contract.ReasonApplyUnknown {
+			t.Fatalf("Recover = (%+v, err=%v), want HoldDiverged -> ApplyUnknown", recs, err)
+		}
+		if got := env.claimOnDisk("assessment"); got.Revision != 2 || got.EvidenceSHA256 != string(extDigest) {
+			t.Fatalf("diverged claim overwritten: %+v", got)
+		}
+	})
+
+	t.Run("quarantine_invalid_degenerate_extension", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.clock.Advance(21600 * time.Second)
+		apCrash, _ := apply.New(apply.Config{Store: env.store, Clock: env.clock})
+		req, _, _ := env.makePrepareRequest("assessment", "check-assessment", 21600, true, contract.FixtureEvidenceDigest("assessment", 2), env.clock.Now().UTC())
+		intent, err := apCrash.PrepareIntent(ctx, req)
+		if err != nil {
+			t.Fatalf("PrepareIntent: %v", err)
+		}
+		// Persist a corrupt extension whose ExpectedHead == NextHead via ClaimID/Preimage == Postimage.
+		preDig, _ := contract.CanonicalDigest(intent.ExpectedPreimage)
+		invalid := intent
+		invalid.ApplyKey = contract.Key(string(intent.ApplyKey) + ":invalid")
+		invalid.PredictedPostimage = intent.ExpectedPreimage
+		invalid.PredictedPostimageDigest = preDig
+		if ins, err := env.store.PrepareApplyIntent(ctx, invalid, env.clock.Now().UTC()); err != nil || !ins {
+			t.Fatalf("PrepareApplyIntent(invalid): ins=%v err=%v", ins, err)
+		}
+
+		st := env.reopenStore()
+		apRec, _ := apply.New(apply.Config{Store: st, Clock: env.clock})
+		recs, err := apRec.Recover(ctx, env.ref, apply.RecoveryOptions{})
+		if err != nil || len(recs) != 1 || recs[0].Retried || recs[0].Outcome.Status != contract.ApplyQuarantined || recs[0].Outcome.Reason != contract.ReasonCorruptState {
+			t.Fatalf("Recover = (%+v, err=%v), want QuarantineInvalid -> ApplyQuarantined/ReasonCorruptState", recs, err)
+		}
+		if got := env.claimOnDisk("assessment").Revision; got != 1 {
+			t.Fatalf("invalid extension mutated graph revision to %d, want 1", got)
+		}
+	})
+}

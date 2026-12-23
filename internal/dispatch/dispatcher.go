@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/mater/effect"
 )
 
 const (
@@ -37,6 +38,7 @@ type Dispatcher struct {
 	batchLimit   int
 	retryDelaysS []int64
 	onOutcome    OutcomeHandler
+	shadow       *recoveryShadowVerifier
 }
 
 // New constructs a validated Dispatcher. Store and Executors are required.
@@ -92,6 +94,7 @@ func New(cfg Config) (*Dispatcher, error) {
 		batchLimit:   batchLimit,
 		retryDelaysS: retryDelays,
 		onOutcome:    cfg.OutcomeHandler,
+		shadow:       newRecoveryShadowVerifier(),
 	}, nil
 }
 
@@ -382,59 +385,42 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 
 	// Failure Window: After `sending`, before handle saved (docs/operations.md).
 	// 1. Query by stable EffectKey if supported by the adapter.
+	var (
+		hasLookup bool
+		obs       contract.Observation
+		lerr      error
+	)
 	if caps.LookupByKey {
-		obs, lerr := execAdapter.Lookup(ctx, rec.EffectKey)
-		if lerr == nil && obs.Handle != "" {
-			if err := d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, obs.Handle, now); err != nil {
-				if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-					rep.LateIgnored++
-					return
-				}
-				rep.Errors = append(rep.Errors, err)
+		hasLookup = true
+		obs, lerr = execAdapter.Lookup(ctx, rec.EffectKey)
+	}
+
+	gateOpen := !rec.CancelReq && (rec.DeadlineAt.IsZero() || now.Before(rec.DeadlineAt))
+
+	if hasLookup && lerr == nil && obs.Handle != "" {
+		disp, matched := d.classifySendingRecovery(true, obs, nil, gateOpen, false, "dispatch_lookup_handle")
+		if err := d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, obs.Handle, now); err != nil {
+			if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
+				rep.LateIgnored++
 				return
 			}
-			rep.HandlesRecovered++
-			rec.Handle = obs.Handle
-			rec.Status = contract.EffectSubmitted
-			// If cancellation was requested while handle was missing, issue remote Cancel immediately.
-			if rec.CancelReq {
-				if cobs, cerr := execAdapter.Cancel(ctx, obs.Handle); cerr == nil && (cobs.Status == contract.EffectCancelled || caps.CancelGuarantee) {
-					obsCopy := cobs
-					ok, late, oerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now, &obsCopy, nil, nil, true)
-					if oerr != nil {
-						rep.Errors = append(rep.Errors, oerr)
-						return
-					}
-					if late {
-						rep.LateIgnored++
-						return
-					}
-					if ok {
-						rep.Cancelled++
-					}
-					return
-				}
-			}
-			// Immediately inspect/settle if the remote already reached a terminal/completed state.
-			if obs.Status != contract.EffectSubmitted && obs.Status != contract.EffectRunning {
-				d.settleObservation(ctx, rec, ec, execAdapter, newEpoch, obs, now, rep)
-			}
+			rep.Errors = append(rep.Errors, err)
 			return
 		}
-		if lerr != nil && contract.IsKind(lerr, contract.ErrKindNotStarted) {
-			// Definitive proof remote never started this key.
-			if rec.CancelReq || (!rec.DeadlineAt.IsZero() && !now.Before(rec.DeadlineAt)) {
-				status := contract.EffectCancelled
-				reason := contract.ReasonCancelled
-				wasCancel := true
-				if !rec.CancelReq {
-					status = contract.EffectFailed
-					reason = contract.ReasonDeadlineExceeded
-					wasCancel = false
-				}
-				ok, late, cerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, status, reason, "", "", true, now, nil, nil, nil, wasCancel)
-				if cerr != nil {
-					rep.Errors = append(rep.Errors, cerr)
+		rep.HandlesRecovered++
+		rec.Handle = obs.Handle
+		rec.Status = contract.EffectSubmitted
+		if !matched {
+			d.markUnknownHoldingSlot(ctx, rec, newEpoch, contract.ReasonDispatchUnknown, rep, now)
+			return
+		}
+		// If cancellation was requested while handle was missing, issue remote Cancel immediately.
+		if rec.CancelReq {
+			if cobs, cerr := execAdapter.Cancel(ctx, obs.Handle); cerr == nil && (cobs.Status == contract.EffectCancelled || caps.CancelGuarantee) {
+				obsCopy := cobs
+				ok, late, oerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now, &obsCopy, nil, nil, true)
+				if oerr != nil {
+					rep.Errors = append(rep.Errors, oerr)
 					return
 				}
 				if late {
@@ -442,50 +428,83 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 					return
 				}
 				if ok {
-					if status == contract.EffectCancelled {
-						rep.Cancelled++
-					} else {
-						rep.Failed++
-					}
+					rep.Cancelled++
 				}
 				return
 			}
-			// Schedule deadline-bounded retry backoff (1s, 2s, 4s) on the same effect_key.
-			requeued, failed, late, cerr := d.requeueWithBackoff(ctx, rec, newEpoch, now)
-			if cerr != nil {
-				rep.Errors = append(rep.Errors, cerr)
-				return
-			}
-			if late {
-				rep.LateIgnored++
-			} else if requeued {
-				rep.Resubmitted++
-			} else if failed {
-				rep.Failed++
-			}
-			return
 		}
-		// Ambiguous lookup error -> fall through to idempotent check or unknown.
+		// Immediately inspect/settle if the remote reached a terminal/completed/unknown state.
+		if disp != effect.Observe {
+			d.settleObservation(ctx, rec, ec, execAdapter, newEpoch, obs, now, rep)
+		}
+		return
 	}
 
-	// 2. Resubmit ONLY with receiver-side durable idempotency (and not cancelled/expired).
-	if caps.IdempotentStart && !rec.CancelReq && (rec.DeadlineAt.IsZero() || now.Before(rec.DeadlineAt)) {
-		// Re-check authz and guard before resubmitting.
-		if err := d.authorizeStart(ctx, rec.Namespace, ec.Target.ID); err != nil {
-			d.markUnknownHoldingSlot(ctx, rec, newEpoch, contract.ReasonOf(err), rep, now)
+	if hasLookup && lerr != nil && contract.IsKind(lerr, contract.ErrKindNotStarted) {
+		// Definitive proof remote never started this key; route via Mater effect.Recover.
+		disp, matched := d.classifySendingRecovery(true, obs, lerr, gateOpen, caps.IdempotentStart, "dispatch_proven_absent")
+		if !matched {
+			d.markUnknownHoldingSlot(ctx, rec, newEpoch, contract.ReasonDispatchUnknown, rep, now)
 			return
 		}
-		pins, guardAllow, _, gerr := d.evaluateGuardIfRequired(ctx, rec, ec, now)
-		if gerr != nil || !guardAllow {
-			// Cannot safely resubmit while guard is stale/revoked; hold slot as unknown
-			// because the prior send may already have started on the receiver.
-			reason := contract.ReasonDispatchUnknown
-			if gerr != nil {
-				reason = contract.ReasonOf(gerr)
+		if disp == effect.RetrySame {
+			// Schedule deadline-bounded retry backoff (1s, 2s, 4s) on the same effect_key.
+			d.requeueRecoveredEffect(ctx, rec, newEpoch, now, rep)
+			return
+		}
+		status := contract.EffectCancelled
+		reason := contract.ReasonCancelled
+		wasCancel := true
+		if !rec.CancelReq {
+			status = contract.EffectFailed
+			reason = contract.ReasonDeadlineExceeded
+			wasCancel = false
+		}
+		ok, late, cerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, status, reason, "", "", true, now, nil, nil, nil, wasCancel)
+		if cerr != nil {
+			rep.Errors = append(rep.Errors, cerr)
+			return
+		}
+		if late {
+			rep.LateIgnored++
+			return
+		}
+		if ok {
+			if status == contract.EffectCancelled {
+				rep.Cancelled++
+			} else {
+				rep.Failed++
 			}
-			d.markUnknownHoldingSlot(ctx, rec, newEpoch, reason, rep, now)
-			return
 		}
+		return
+	}
+
+	// 2. Uncertain remote outcome (no LookupByKey, ambiguous lookup error, or empty handle):
+	// evaluate current authz/guard gate if idempotent retry could apply, then route via Mater.
+	gateCurrent := gateOpen
+	holdReason := contract.ReasonDispatchUnknown
+	var pins map[string]contract.ClaimPin
+	if caps.IdempotentStart && gateCurrent {
+		if err := d.authorizeStart(ctx, rec.Namespace, ec.Target.ID); err != nil {
+			gateCurrent = false
+			holdReason = contract.ReasonOf(err)
+		} else {
+			var guardAllow bool
+			var gerr error
+			pins, guardAllow, _, gerr = d.evaluateGuardIfRequired(ctx, rec, ec, now)
+			if gerr != nil || !guardAllow {
+				// Cannot safely resubmit while guard is stale/revoked; hold slot as unknown
+				// because the prior send may already have started on the receiver.
+				gateCurrent = false
+				if gerr != nil {
+					holdReason = contract.ReasonOf(gerr)
+				}
+			}
+		}
+	}
+
+	disp, matched := d.classifySendingRecovery(hasLookup, obs, lerr, gateCurrent, caps.IdempotentStart, "dispatch_uncertain")
+	if matched && disp == effect.RetrySame {
 		cmd := buildExecutorCommand(rec, ec, pins, newEpoch, d.policyDigest)
 		handle, serr := execAdapter.Start(ctx, cmd)
 		if serr == nil && handle != "" {
@@ -503,20 +522,27 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 			return
 		}
 		if serr != nil && contract.IsKind(serr, contract.ErrKindNotStarted) {
-			_, failed, late, cerr := d.requeueWithBackoff(ctx, rec, newEpoch, now)
-			if cerr != nil {
-				rep.Errors = append(rep.Errors, cerr)
-			} else if late {
-				rep.LateIgnored++
-			} else if failed {
-				rep.Failed++
-			}
+			d.requeueRecoveredEffect(ctx, rec, newEpoch, now, rep)
 			return
 		}
+		holdReason = contract.ReasonDispatchUnknown
 	}
 
-	// 3. No LookupByKey match and no IdempotentStart -> MUST enter `unknown` and HOLD active slot (C07).
-	d.markUnknownHoldingSlot(ctx, rec, newEpoch, contract.ReasonDispatchUnknown, rep, now)
+	// 3. No LookupByKey match and no safe RetrySame -> MUST enter `unknown` and HOLD active slot (C07).
+	d.markUnknownHoldingSlot(ctx, rec, newEpoch, holdReason, rep, now)
+}
+
+func (d *Dispatcher) requeueRecoveredEffect(ctx context.Context, rec contract.EffectRecord, epoch uint64, now time.Time, rep *RecoveryReport) {
+	requeued, failed, late, cerr := d.requeueWithBackoff(ctx, rec, epoch, now)
+	if cerr != nil {
+		rep.Errors = append(rep.Errors, cerr)
+	} else if late {
+		rep.LateIgnored++
+	} else if requeued {
+		rep.Resubmitted++
+	} else if failed {
+		rep.Failed++
+	}
 }
 
 func (d *Dispatcher) markUnknownHoldingSlot(ctx context.Context, rec contract.EffectRecord, epoch uint64, reason contract.ReasonCode, rep *RecoveryReport, now time.Time) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/mater/effect"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -668,6 +669,8 @@ func (r *Reconciler) recoverPendingIntent(ctx context.Context, ob *ReviewObligat
 	}
 	lookup, err := r.cfg.Port.LookupRepair(ctx, ob.Scope, intent.EffectKey, intent.CanonicalDigest)
 	if err != nil {
+		gateOpen := !contract.IsKind(err, contract.ErrKindConflict)
+		_, _ = r.classifyPendingIntentRecovery(lookup, err, gateOpen, false, "reviewwatch_lookup_error")
 		if contract.IsKind(err, contract.ErrKindConflict) {
 			intent.Status = IntentResolved
 			intent.UpdatedAt = now
@@ -701,18 +704,68 @@ func (r *Reconciler) recoverPendingIntent(ctx context.Context, ob *ReviewObligat
 		}, true, nil
 	}
 
-	if lookup.Found && lookup.Result != nil {
+	if lookup.Found {
+		if lookup.Result == nil {
+			_, _ = r.classifyPendingIntentRecovery(lookup, nil, false, false, "reviewwatch_lookup_missing_result")
+			ob.State = StateNeedsAttention
+			ob.BlockedReason = "lookup_repair_failed_holding"
+			return DecisionRecord{
+				SlotKey:        ob.SlotKey,
+				Action:         "lookup_repair_unavailable",
+				State:          StateNeedsAttention,
+				ReasonCode:     contract.ReasonDispatchUnknown,
+				Explanation:    "LookupRepair returned found without result payload; holding without retry",
+				NeedsAttention: true,
+				EffectKey:      intent.EffectKey,
+				EvaluatedAt:    now,
+			}, true, nil
+		}
+		disp, matched := r.classifyPendingIntentRecovery(lookup, nil, false, false, "reviewwatch_lookup_found")
+		if !matched {
+			ob.State = StateNeedsAttention
+			ob.BlockedReason = "lookup_repair_parity_mismatch"
+			return DecisionRecord{
+				SlotKey:        ob.SlotKey,
+				Action:         "lookup_repair_unavailable",
+				State:          StateNeedsAttention,
+				ReasonCode:     contract.ReasonDispatchUnknown,
+				Explanation:    "LookupRepair shadow parity mismatch; holding without mutation",
+				NeedsAttention: true,
+				EffectKey:      intent.EffectKey,
+				EvaluatedAt:    now,
+			}, true, nil
+		}
+		if disp != effect.RecordApplied && disp != effect.RecordRejected {
+			ob.State = StateNeedsAttention
+			ob.BlockedReason = "lookup_repair_uncertain_outcome"
+			return DecisionRecord{
+				SlotKey:        ob.SlotKey,
+				Action:         "lookup_repair_unavailable",
+				State:          StateNeedsAttention,
+				ReasonCode:     contract.ReasonDispatchUnknown,
+				Explanation:    "LookupRepair returned uncertain outcome; holding intent open without resolution",
+				NeedsAttention: true,
+				EffectKey:      intent.EffectKey,
+				EvaluatedAt:    now,
+			}, true, nil
+		}
 		dec, err := r.applyRepairResult(ctx, ob, &intent, *lookup.Result, now, report)
 		return dec, true, err
 	}
-	if len(ob.Revocations) > 0 || ob.SafetyHoldReason != "" || hasActiveDissent(ob) || quorumRejected(ob, r.cfg.SignedReviewPolicy) {
+
+	supersede := func() {
 		intent.Status = IntentSuperseded
 		intent.UpdatedAt = now
 		ob.PendingEffectKey = ""
-		ob.State = StateSafetyHold
-		ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.PriorRejectionReason, ob.SafetyHoldReason, "safety hold active")
 		ob.UpdatedAt = now
 		_ = r.cfg.Store.SaveRepairIntentAndObligation(ctx, intent, *ob)
+	}
+
+	if len(ob.Revocations) > 0 || ob.SafetyHoldReason != "" || hasActiveDissent(ob) || quorumRejected(ob, r.cfg.SignedReviewPolicy) {
+		_, _ = r.classifyPendingIntentRecovery(lookup, nil, false, caps.CanRepair(), "reviewwatch_safety_hold")
+		ob.State = StateSafetyHold
+		ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.PriorRejectionReason, ob.SafetyHoldReason, "safety hold active")
+		supersede()
 		return DecisionRecord{
 			SlotKey:        ob.SlotKey,
 			Action:         "intent_superseded_by_safety_hold",
@@ -725,12 +778,9 @@ func (r *Reconciler) recoverPendingIntent(ctx context.Context, ob *ReviewObligat
 		}, true, nil
 	}
 	if hasSatisfiedQuorum(ob, r.cfg.SignedReviewPolicy) || ob.Subject.StageTerminal || ob.Subject.Settled {
-		intent.Status = IntentSuperseded
-		intent.UpdatedAt = now
-		ob.PendingEffectKey = ""
+		_, _ = r.classifyPendingIntentRecovery(lookup, nil, false, caps.CanRepair(), "reviewwatch_terminal_satisfied")
 		ob.State = StateNoOpTerminal
-		ob.UpdatedAt = now
-		_ = r.cfg.Store.SaveRepairIntentAndObligation(ctx, intent, *ob)
+		supersede()
 		return DecisionRecord{
 			SlotKey:     ob.SlotKey,
 			Action:      "intent_superseded_by_verdict",
@@ -741,11 +791,8 @@ func (r *Reconciler) recoverPendingIntent(ctx context.Context, ob *ReviewObligat
 		}, true, nil
 	}
 	if !isTerminalAssignmentLoss(ob) {
-		intent.Status = IntentSuperseded
-		intent.UpdatedAt = now
-		ob.PendingEffectKey = ""
-		ob.UpdatedAt = now
-		_ = r.cfg.Store.SaveRepairIntentAndObligation(ctx, intent, *ob)
+		_, _ = r.classifyPendingIntentRecovery(lookup, nil, false, caps.CanRepair(), "reviewwatch_not_terminal_loss")
+		supersede()
 		return DecisionRecord{}, false, nil
 	}
 	if caps.SnapshotReviews {
@@ -754,14 +801,27 @@ func (r *Reconciler) recoverPendingIntent(ctx context.Context, ob *ReviewObligat
 			return DecisionRecord{}, true, snapErr
 		}
 		if aborted {
-			intent.Status = IntentSuperseded
-			intent.UpdatedAt = now
-			ob.PendingEffectKey = ""
-			ob.UpdatedAt = now
-			_ = r.cfg.Store.SaveRepairIntentAndObligation(ctx, intent, *ob)
+			_, _ = r.classifyPendingIntentRecovery(lookup, nil, false, caps.CanRepair(), "reviewwatch_snapshot_aborted")
+			supersede()
 			dec.EffectKey = intent.EffectKey
 			return dec, true, nil
 		}
+	}
+
+	disp, matched := r.classifyPendingIntentRecovery(lookup, nil, true, caps.CanRepair(), "reviewwatch_proven_absent_retry")
+	if !matched || disp != effect.RetrySame {
+		ob.State = StateNeedsAttention
+		ob.BlockedReason = "lookup_repair_parity_mismatch"
+		return DecisionRecord{
+			SlotKey:        ob.SlotKey,
+			Action:         "lookup_repair_unavailable",
+			State:          StateNeedsAttention,
+			ReasonCode:     contract.ReasonDispatchUnknown,
+			Explanation:    "LookupRepair shadow classification failed closed; holding without retry",
+			NeedsAttention: true,
+			EffectKey:      intent.EffectKey,
+			EvaluatedAt:    now,
+		}, true, nil
 	}
 
 	intent.AttemptCount++

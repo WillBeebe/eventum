@@ -1524,3 +1524,119 @@ func TestReplayFailsClosedOnCorruptPersistedRegistryAndWrapperRepairMeta(t *test
 		}
 	})
 }
+
+func TestRecoverOneGenericIntentLocked_MaterCheckpointDispositions(t *testing.T) {
+	ctx := context.Background()
+	rawReg, rawCases := loadExampleFiles(t)
+	suite, err := contract.DecodeScenarios(rawCases)
+	if err != nil {
+		t.Fatalf("decode scenarios: %v", err)
+	}
+	t0, _ := contract.ParseUTC(suite.At)
+
+	setupCrash := func(t *testing.T, fp contract.FaultPoint) (string, *testkit.FakeClock, *testkit.FaultController, *testkit.ScriptedExecutor, *testkit.FakeClaimPort, string) {
+		t.Helper()
+		tmp := t.TempDir()
+		dbPath := filepath.Join(tmp, "generic-rec.db")
+		graphPath := filepath.Join(tmp, "release.fake")
+		clk := testkit.NewFakeClock(t0)
+		faults := testkit.NewFaultController()
+		exec := testkit.NewScriptedExecutor(clk, faults, testkit.IdempotentExecutorConfig())
+		claims := testkit.NewFakeClaimPort(clk, faults, testkit.DefaultClaimPortConfig())
+		if err := claims.InitFromScenario(suite, 1); err != nil {
+			t.Fatalf("InitFromScenario: %v", err)
+		}
+
+		eng := openMaintTestEngine(t, dbPath, rawReg, clk, faults, exec, claims, graphPath)
+		clk.AdvanceSeconds(21600)
+		if _, err := eng.Drain(ctx); err != nil {
+			t.Fatalf("drain expiry: %v", err)
+		}
+		_ = exec.DrainNewStarts()
+
+		faults.ArmOnce(fp)
+		if _, err := exec.AcceptWithOutput("check-assessment:1", contract.FixtureEvidenceDigest("assessment", 2)); err != nil {
+			t.Fatalf("AcceptWithOutput: %v", err)
+		}
+		if _, err := eng.Drain(ctx); !testkit.IsInjectedCrash(err) {
+			t.Fatalf("expected crash at %s, got %v", fp, err)
+		}
+		_ = eng.Close()
+		faults.Reset()
+		return dbPath, clk, faults, exec, claims, graphPath
+	}
+
+	t.Run("repair_checkpoint_postimage_observed", func(t *testing.T) {
+		dbPath, clk, faults, exec, claims, graphPath := setupCrash(t, contract.FaultAfterGraphCommit)
+		eng := openMaintTestEngine(t, dbPath, rawReg, clk, faults, exec, claims, graphPath)
+		defer func() { _ = eng.Close() }()
+		rec, err := eng.RecoverOnStartup(ctx)
+		if err != nil {
+			t.Fatalf("RecoverOnStartup: %v", err)
+		}
+		if len(rec.ApplyOutcomes) != 1 || rec.ApplyOutcomes[0].Retried || rec.ApplyOutcomes[0].Outcome.Status != contract.ApplyPostimageObserved {
+			t.Fatalf("expected RepairCheckpoint -> ApplyPostimageObserved, got %+v", rec.ApplyOutcomes)
+		}
+		if revs, _ := claims.Revisions("release"); revs["assessment"] != 2 {
+			t.Fatalf("expected assessment rev=2, got %v", revs)
+		}
+	})
+
+	t.Run("retry_extension_reapplies_preimage", func(t *testing.T) {
+		dbPath, clk, faults, exec, claims, graphPath := setupCrash(t, contract.FaultBeforeGraphCommit)
+		eng := openMaintTestEngine(t, dbPath, rawReg, clk, faults, exec, claims, graphPath)
+		defer func() { _ = eng.Close() }()
+		rec, err := eng.RecoverOnStartup(ctx)
+		if err != nil {
+			t.Fatalf("RecoverOnStartup: %v", err)
+		}
+		if len(rec.ApplyOutcomes) != 1 || !rec.ApplyOutcomes[0].Retried || rec.ApplyOutcomes[0].Outcome.Status != contract.ApplyApplied {
+			t.Fatalf("expected RetryExtension -> retried ApplyApplied, got %+v", rec.ApplyOutcomes)
+		}
+		if revs, _ := claims.Revisions("release"); revs["assessment"] != 2 {
+			t.Fatalf("expected assessment rev=2, got %v", revs)
+		}
+	})
+
+	t.Run("hold_diverged_external_revise", func(t *testing.T) {
+		dbPath, clk, faults, exec, claims, graphPath := setupCrash(t, contract.FaultBeforeGraphCommit)
+		if _, err := claims.ExternalSilentRevise("release", "assessment", clk.Now().UTC().Add(time.Second)); err != nil {
+			t.Fatalf("ExternalSilentRevise: %v", err)
+		}
+		eng := openMaintTestEngine(t, dbPath, rawReg, clk, faults, exec, claims, graphPath)
+		defer func() { _ = eng.Close() }()
+		rec, err := eng.RecoverOnStartup(ctx)
+		if err != nil {
+			t.Fatalf("RecoverOnStartup: %v", err)
+		}
+		if len(rec.ApplyOutcomes) != 1 || rec.ApplyOutcomes[0].Retried || rec.ApplyOutcomes[0].Outcome.Status != contract.ApplyUnknown || rec.ApplyOutcomes[0].Outcome.Reason != contract.ReasonApplyUnknown {
+			t.Fatalf("expected HoldDiverged -> ApplyUnknown, got %+v", rec.ApplyOutcomes)
+		}
+	})
+
+	t.Run("quarantine_invalid_missing_or_equal_postimage", func(t *testing.T) {
+		dbPath, clk, faults, exec, claims, graphPath := setupCrash(t, contract.FaultBeforeGraphCommit)
+		rawDB, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatalf("open raw sqlite: %v", err)
+		}
+		if _, err := rawDB.ExecContext(ctx, `UPDATE apply_intents SET postimage_digest = preimage_digest WHERE claim_id = 'assessment'`); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("corrupt postimage_digest: %v", err)
+		}
+		_ = rawDB.Close()
+
+		eng := openMaintTestEngine(t, dbPath, rawReg, clk, faults, exec, claims, graphPath)
+		defer func() { _ = eng.Close() }()
+		rec, err := eng.RecoverOnStartup(ctx)
+		if err != nil {
+			t.Fatalf("RecoverOnStartup: %v", err)
+		}
+		if len(rec.ApplyOutcomes) != 1 || rec.ApplyOutcomes[0].Retried || rec.ApplyOutcomes[0].Outcome.Status != contract.ApplyQuarantined || rec.ApplyOutcomes[0].Outcome.Reason != contract.ReasonCorruptState {
+			t.Fatalf("expected QuarantineInvalid -> ApplyQuarantined/ReasonCorruptState, got %+v", rec.ApplyOutcomes)
+		}
+		if revs, _ := claims.Revisions("release"); revs["assessment"] != 1 {
+			t.Fatalf("expected assessment rev=1 after QuarantineInvalid, got %v", revs)
+		}
+	})
+}

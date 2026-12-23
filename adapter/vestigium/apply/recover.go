@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/eventum/adapter/vestigium/observe"
 	"github.com/WillBeebe/eventum/contract"
 	"github.com/WillBeebe/eventum/internal/store"
+	"github.com/WillBeebe/mater"
 	"github.com/WillBeebe/vestigium"
 )
 
@@ -320,51 +321,21 @@ func (a *Applier) recoverIntentLocked(ctx context.Context, row store.ApplyIntent
 		return RecoveryOutcome{}, err
 	}
 
-	// Row 2: Exact expected target postimage and dependency snapshots present ->
-	// reconcile as postimage_observed (NOT proof of authorship), never increment
-	// revision again, and rescan for subsequent upstream changes.
-	if curTargetDig == postDig {
-		out := contract.ApplyOutcome{
-			ApplyKey:              row.ApplyKey,
-			Status:                contract.ApplyPostimageObserved,
-			Reason:                contract.ReasonPostimageObserved,
-			NewRevision:           targetClaim.Revision,
-			ActualPostimage:       &curTargetPin,
-			ActualPostimageDigest: curTargetDig,
-			AppliedAt:             targetClaim.UpdatedAt.UTC(),
-			Message:               "expected postimage and dependency snapshots observed on disk (not proof of authorship)",
-		}
-		if serr := a.settleApplyOutcomeLocked(ctx, intent, out, now); serr != nil {
-			return RecoveryOutcome{}, serr
-		}
-		return RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
-	}
-
-	// Row 4b: Target itself changed (neither exact preimage nor exact expected
-	// postimage). Same-revision mutation indicates file rollback/tampering ->
-	// quarantine; divergent forward advance -> apply_unknown requiring review.
-	if curTargetDig != preDig {
-		if targetClaim.Revision == normPre.Revision {
-			out := contract.ApplyOutcome{
-				ApplyKey: row.ApplyKey,
-				Status:   contract.ApplyQuarantined,
-				Reason:   contract.ReasonGraphRollback,
-				Message:  fmt.Sprintf("target claim %q mutated content at unchanged revision %d", intent.ClaimID, targetClaim.Revision),
-			}
-			if serr := a.settleApplyOutcomeLocked(ctx, intent, out, now); serr != nil {
-				return RecoveryOutcome{}, serr
-			}
-			return RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
-		}
-		out := contract.ApplyOutcome{
-			ApplyKey:              row.ApplyKey,
-			Status:                contract.ApplyUnknown,
-			Reason:                contract.ReasonApplyUnknown,
-			NewRevision:           targetClaim.Revision,
-			ActualPostimage:       &curTargetPin,
-			ActualPostimageDigest: curTargetDig,
-			Message:               fmt.Sprintf("target claim %q diverged to rev %d without matching predicted postimage", intent.ClaimID, targetClaim.Revision),
-		}
+	// Classify interrupted two-store transition via Mater's 4-way policy before
+	// reconciling postimage, holding diverged heads, quarantining invalid
+	// extensions, or checking preimage preconditions for retry.
+	if out, _, shouldRetry := classifyVestigiumCheckpoint(
+		row.ApplyKey,
+		intent.ClaimID,
+		normPre.Revision,
+		preDig,
+		postDig,
+		curTargetDig,
+		curTargetPin,
+		targetClaim.Revision,
+		targetClaim.UpdatedAt,
+		true,
+	); !shouldRetry {
 		if serr := a.settleApplyOutcomeLocked(ctx, intent, out, now); serr != nil {
 			return RecoveryOutcome{}, serr
 		}
@@ -674,55 +645,25 @@ func (a *Applier) executePreparedIntentLocked(ctx context.Context, intent contra
 			return err
 		}
 
-		// If exact expected postimage is already present under writer lock, settle
-		// as postimage_observed without mutating or incrementing revision again.
-		if curTargetDig == intent.PredictedPostimageDigest {
-			settledNoWrt = true
-			outcome = contract.ApplyOutcome{
-				ApplyKey:              intent.ApplyKey,
-				Status:                contract.ApplyPostimageObserved,
-				Reason:                contract.ReasonPostimageObserved,
-				NewRevision:           targetClaim.Revision,
-				ActualPostimage:       &curTargetPin,
-				ActualPostimageDigest: curTargetDig,
-				AppliedAt:             targetClaim.UpdatedAt.UTC(),
-				Message:               "expected postimage observed under writer lock (not proof of authorship)",
-			}
-			return errNoWriteSettled
-		}
-
-		// Recheck target preimage match.
-		if curTargetDig != preDig {
-			if targetClaim.Revision == intent.ExpectedPreimage.Revision {
+		// Classify preimage/postimage/diverged transition under writer lock via Mater.
+		if chkOut, qErr, shouldApply := classifyVestigiumCheckpoint(
+			intent.ApplyKey,
+			intent.ClaimID,
+			intent.ExpectedPreimage.Revision,
+			preDig,
+			intent.PredictedPostimageDigest,
+			curTargetDig,
+			curTargetPin,
+			targetClaim.Revision,
+			targetClaim.UpdatedAt,
+			recoveryMode,
+		); !shouldApply {
+			outcome = chkOut
+			if qErr != nil {
 				quarantined = true
-				cbErr = contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
-					fmt.Sprintf("target claim %q mutated content at unchanged revision %d under writer lock", intent.ClaimID, targetClaim.Revision))
-				outcome = contract.ApplyOutcome{
-					ApplyKey: intent.ApplyKey,
-					Status:   contract.ApplyQuarantined,
-					Reason:   contract.ReasonGraphRollback,
-					Message:  cbErr.Error(),
-				}
-				return errNoWriteSettled
-			}
-			settledNoWrt = true
-			if recoveryMode {
-				outcome = contract.ApplyOutcome{
-					ApplyKey:              intent.ApplyKey,
-					Status:                contract.ApplyUnknown,
-					Reason:                contract.ReasonApplyUnknown,
-					NewRevision:           targetClaim.Revision,
-					ActualPostimage:       &curTargetPin,
-					ActualPostimageDigest: curTargetDig,
-					Message:               fmt.Sprintf("target claim %q diverged under writer lock during recovery", intent.ClaimID),
-				}
+				cbErr = qErr
 			} else {
-				outcome = contract.ApplyOutcome{
-					ApplyKey: intent.ApplyKey,
-					Status:   contract.ApplySuperseded,
-					Reason:   contract.ReasonSuperseded,
-					Message:  "target preimage changed before writer-locked apply",
-				}
+				settledNoWrt = true
 			}
 			return errNoWriteSettled
 		}
@@ -925,6 +866,89 @@ func (a *Applier) settleApplyOutcomeLocked(ctx context.Context, intent contract.
 		a.triggerRescan(ctx, intent.Graph, out)
 	}
 	return nil
+}
+
+func classifyVestigiumCheckpoint(
+	applyKey contract.Key,
+	claimID string,
+	expectedPreRev uint64,
+	preDig, postDig, curDig contract.Digest,
+	curPin contract.ClaimPinEntry,
+	curRev uint64,
+	curUpdated time.Time,
+	unknownOnDiverge bool,
+) (contract.ApplyOutcome, error, bool) {
+	switch mater.ClassifyCheckpointRepair(mater.CheckpointExtension{
+		IntentID:     string(applyKey),
+		ExpectedHead: string(preDig),
+		NextHead:     string(postDig),
+		ActualHead:   string(curDig),
+	}) {
+	case mater.RepairCheckpoint:
+		return contract.ApplyOutcome{
+			ApplyKey:              applyKey,
+			Status:                contract.ApplyPostimageObserved,
+			Reason:                contract.ReasonPostimageObserved,
+			NewRevision:           curRev,
+			ActualPostimage:       &curPin,
+			ActualPostimageDigest: curDig,
+			AppliedAt:             curUpdated.UTC(),
+			Message:               "expected postimage and dependency snapshots observed (not proof of authorship)",
+		}, nil, false
+
+	case mater.RetryExtension:
+		return contract.ApplyOutcome{}, nil, true
+
+	case mater.HoldDiverged:
+		if curRev == expectedPreRev {
+			err := contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
+				fmt.Sprintf("target claim %q mutated content at unchanged revision %d", claimID, curRev))
+			return contract.ApplyOutcome{
+				ApplyKey: applyKey,
+				Status:   contract.ApplyQuarantined,
+				Reason:   contract.ReasonGraphRollback,
+				Message:  err.Error(),
+			}, err, false
+		}
+		if unknownOnDiverge {
+			return contract.ApplyOutcome{
+				ApplyKey:              applyKey,
+				Status:                contract.ApplyUnknown,
+				Reason:                contract.ReasonApplyUnknown,
+				NewRevision:           curRev,
+				ActualPostimage:       &curPin,
+				ActualPostimageDigest: curDig,
+				Message:               fmt.Sprintf("target claim %q diverged to rev %d without matching predicted postimage", claimID, curRev),
+			}, nil, false
+		}
+		return contract.ApplyOutcome{
+			ApplyKey: applyKey,
+			Status:   contract.ApplySuperseded,
+			Reason:   contract.ReasonSuperseded,
+			Message:  "target preimage changed before writer-locked apply",
+		}, nil, false
+
+	case mater.QuarantineInvalid:
+		err := contract.NewError(contract.ErrKindConflict, contract.ReasonCorruptState,
+			fmt.Sprintf("invalid checkpoint extension during recovery of claim %q", claimID))
+		return contract.ApplyOutcome{
+			ApplyKey: applyKey,
+			Status:   contract.ApplyQuarantined,
+			Reason:   contract.ReasonCorruptState,
+			Message:  err.Error(),
+		}, err, false
+
+	default:
+		return contract.ApplyOutcome{
+			ApplyKey:              applyKey,
+			Status:                contract.ApplyUnknown,
+			Reason:                contract.ReasonApplyUnknown,
+			NewRevision:           curRev,
+			ActualPostimage:       &curPin,
+			ActualPostimageDigest: curDig,
+			Message:               fmt.Sprintf("unrecognized checkpoint recovery disposition for claim %q", claimID),
+		}, nil, false
+	}
 }
 
 func normalizeClaimPin(p contract.ClaimPinEntry) (contract.ClaimPinEntry, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/WillBeebe/eventum/internal/maintenance"
 	"github.com/WillBeebe/eventum/internal/store"
 	"github.com/WillBeebe/eventum/internal/testkit"
+	"github.com/WillBeebe/mater"
 )
 
 // applyMaintenanceOutcomeLocked handles Dispatcher outcome notices belonging to
@@ -434,8 +435,14 @@ func (e *Engine) recoverOneGenericIntentLocked(ctx context.Context, ref contract
 		return apply.RecoveryOutcome{}, err
 	}
 
-	// Row 2: Exact expected postimage present -> postimage_observed (no second increment).
-	if row.PostimageDigest != "" && curDig == row.PostimageDigest {
+	switch mater.ClassifyCheckpointRepair(mater.CheckpointExtension{
+		IntentID:     string(row.ApplyKey),
+		ExpectedHead: string(row.PreimageDigest),
+		NextHead:     string(row.PostimageDigest),
+		ActualHead:   string(curDig),
+	}) {
+	case mater.RepairCheckpoint:
+		// Row 2: Exact expected postimage present -> postimage_observed (no second increment).
 		out := contract.ApplyOutcome{
 			ApplyKey:              row.ApplyKey,
 			Status:                contract.ApplyPostimageObserved,
@@ -449,10 +456,9 @@ func (e *Engine) recoverOneGenericIntentLocked(ctx context.Context, ref contract
 			return apply.RecoveryOutcome{}, err
 		}
 		return apply.RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
-	}
 
-	// Row 3: Exact preimage remains -> retry the exact same conditional intent.
-	if row.PreimageDigest != "" && curDig == row.PreimageDigest {
+	case mater.RetryExtension:
+		// Row 3: Exact preimage remains -> retry the exact same conditional intent.
 		if intent.PolicyDigest != e.policyDigest || !now.Before(intent.ProposedExpiry.UTC()) {
 			reason := contract.ReasonApplyObsolete
 			if !now.Before(intent.ProposedExpiry.UTC()) {
@@ -491,22 +497,37 @@ func (e *Engine) recoverOneGenericIntentLocked(ctx context.Context, ref contract
 			return apply.RecoveryOutcome{}, err
 		}
 		return apply.RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out, Retried: true}, nil
-	}
 
-	// Row 4: Target advanced differently -> never overwrite; mark apply_unknown.
-	out := contract.ApplyOutcome{
-		ApplyKey:              row.ApplyKey,
-		Status:                contract.ApplyUnknown,
-		Reason:                contract.ReasonApplyUnknown,
-		NewRevision:           cv.Revision,
-		ActualPostimage:       &curPin,
-		ActualPostimageDigest: curDig,
-		Message:               fmt.Sprintf("claim %q diverged during recovery (rev=%d)", row.ClaimID, cv.Revision),
+	case mater.QuarantineInvalid:
+		out := contract.ApplyOutcome{
+			ApplyKey: row.ApplyKey,
+			Status:   contract.ApplyQuarantined,
+			Reason:   contract.ReasonCorruptState,
+			Message:  fmt.Sprintf("invalid checkpoint extension during recovery of claim %q", row.ClaimID),
+		}
+		if err := e.store.UpdateApplyIntent(ctx, row.ApplyKey, out, now); err != nil {
+			return apply.RecoveryOutcome{}, err
+		}
+		return apply.RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
+
+	case mater.HoldDiverged:
+		fallthrough
+	default:
+		// Row 4: Target advanced differently -> never overwrite; mark apply_unknown.
+		out := contract.ApplyOutcome{
+			ApplyKey:              row.ApplyKey,
+			Status:                contract.ApplyUnknown,
+			Reason:                contract.ReasonApplyUnknown,
+			NewRevision:           cv.Revision,
+			ActualPostimage:       &curPin,
+			ActualPostimageDigest: curDig,
+			Message:               fmt.Sprintf("claim %q diverged during recovery (rev=%d)", row.ClaimID, cv.Revision),
+		}
+		if err := e.store.UpdateApplyIntent(ctx, row.ApplyKey, out, now); err != nil {
+			return apply.RecoveryOutcome{}, err
+		}
+		return apply.RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
 	}
-	if err := e.store.UpdateApplyIntent(ctx, row.ApplyKey, out, now); err != nil {
-		return apply.RecoveryOutcome{}, err
-	}
-	return apply.RecoveryOutcome{ApplyKey: row.ApplyKey, ClaimID: row.ClaimID, PreviousStatus: row.Status, Outcome: out}, nil
 }
 
 func (e *Engine) settleRepairFromRecoveryLocked(ctx context.Context, ref contract.GraphRef, repairKey contract.Key, rec apply.RecoveryOutcome, now time.Time) error {
