@@ -3,6 +3,9 @@ package contract
 import (
 	"errors"
 	"fmt"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/eventum/contract/internal/faripolicy"
 )
 
 // ErrorKind classifies Eventum failures into the canonical v1 taxonomy.
@@ -23,13 +26,12 @@ const (
 
 // Valid reports whether k is one of the eight canonical ErrorKind values.
 func (k ErrorKind) Valid() bool {
-	switch k {
-	case ErrKindInvalid, ErrKindDenied, ErrKindNotStarted, ErrKindTransient,
-		ErrKindUnknown, ErrKindConflict, ErrKindUnsupported, ErrKindPermanent:
-		return true
-	default:
+	s := string(k)
+	if !utf8.ValidString(s) || len(s) > 64 {
 		return false
 	}
+	ok, err := faripolicy.TryIsValidErrorKind(s)
+	return err == nil && ok
 }
 
 // ReasonCode is a stable, bounded machine-readable code for diagnostics,

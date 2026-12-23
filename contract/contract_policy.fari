@@ -1,0 +1,881 @@
+fari 5
+
+export application contract_policy
+
+profile
+    name "eventum_contract_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    max_call_depth 32
+end
+
+export record ValidationOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+end
+
+export record TimestampOutcome
+    ok: Bool
+    unix_secs: Int64
+    nsec: Int64
+    message: Utf8<0, 512>
+end
+
+export record ErrorClassification
+    valid_kind: Bool
+    retryable: Bool
+    uncertain_timeout: Bool
+    default_kind: Utf8<0, 64>
+end
+
+export record ClaimFreshnessInput
+    present: Bool
+    revoked: Bool
+    quarantined: Bool
+    expired: Bool
+    upstream_stale: Bool
+    upstream_revised: Bool
+    upstream_expired: Bool
+    generation_mismatch: Bool
+end
+
+export record ClaimFreshnessDecision
+    fresh: Bool
+    stale: Bool
+    quarantine_required: Bool
+    stale_kind: Utf8<0, 32>
+    revalidatable: Bool
+end
+
+export record GuardEvalInput
+    stage: Utf8<0, 32>
+    on_stale: Utf8<0, 32>
+    wait_deadline_s: Int64
+    claims: Seq<ClaimFreshnessInput, 0, 128>
+end
+
+export record GuardEvalDecision
+    outcome: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    stale_count: UInt64
+    quarantined_count: UInt64
+    revoked_count: UInt64
+    wait_deadline_s: Int64
+end
+
+export record TriggerEvalInput
+    trigger_source: Utf8<0, 256>
+    trigger_type: Utf8<0, 256>
+    event_source: Utf8<0, 256>
+    event_type: Utf8<0, 256>
+    match_keys: Seq<Utf8<0, 128>, 0, 64>
+    match_vals: Seq<Utf8<0, 512>, 0, 64>
+    data_keys: Seq<Utf8<0, 128>, 0, 256>
+    data_vals: Seq<Utf8<0, 512>, 0, 256>
+end
+
+pure fn ok_outcome() -> ValidationOutcome
+    ValidationOutcome { ok: true, reason: "", message: "" }
+end
+
+pure fn err_outcome(reason: Utf8<0, 64>, msg: Utf8<0, 512>) -> ValidationOutcome
+    ValidationOutcome { ok: false, reason: reason, message: msg }
+end
+
+pure fn is_ascii_alpha_num(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+end
+
+pure fn is_ascii_lower_alpha(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_lower_hex(b: UInt8) -> Bool
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+end
+
+pure fn is_id_punct(b: UInt8) -> Bool
+    b == 46u8 || b == 95u8 || b == 45u8
+end
+
+pure fn is_whitespace_byte(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+end
+
+# ---------------------------------------------------------------------------
+# Error / Status Enum Validation & Classification
+# ---------------------------------------------------------------------------
+
+export decision is_valid_error_kind(kind: Utf8<0, 64>) -> Bool
+    str_eq(kind, "invalid") || str_eq(kind, "denied") || str_eq(kind, "not_started") || str_eq(kind, "transient") || str_eq(kind, "unknown") || str_eq(kind, "conflict") || str_eq(kind, "unsupported") || str_eq(kind, "permanent")
+end
+
+export decision classify_error_kind(kind: Utf8<0, 64>) -> ErrorClassification
+    let valid: Bool = is_valid_error_kind(kind)
+    let retryable: Bool = str_eq(kind, "transient") || str_eq(kind, "not_started")
+    let uncertain: Bool = str_eq(kind, "unknown")
+    let def_kind: Utf8<0, 64> = if valid then kind else "permanent" end
+    ErrorClassification {
+        valid_kind: valid,
+        retryable: retryable,
+        uncertain_timeout: uncertain,
+        default_kind: def_kind
+    }
+end
+
+pure fn is_invalid_reason(r: Utf8<0, 64>) -> Bool
+    (str_eq(r, "invalid_json") || str_eq(r, "duplicate_key") || str_eq(r, "unknown_field") || str_eq(r, "invalid_utf8") || str_eq(r, "trailing_data") || str_eq(r, "float_not_allowed") || str_eq(r, "int_out_of_range") || str_eq(r, "envelope_too_large") || str_eq(r, "nesting_too_deep") || str_eq(r, "unsupported_schema") || str_eq(r, "invalid_id") || str_eq(r, "invalid_topic") || str_eq(r, "invalid_timestamp") || str_eq(r, "invalid_duration") || str_eq(r, "invalid_cron") || str_eq(r, "invalid_registry") || str_eq(r, "invalid_scenario") || str_eq(r, "cycle_detected") || str_eq(r, "missing_reference") || str_eq(r, "reserved_topic") || str_eq(r, "verify_level_insufficient") || str_eq(r, "invalid_transition"))
+end
+
+pure fn is_denied_reason(r: Utf8<0, 64>) -> Bool
+    (str_eq(r, "unauthorized") || str_eq(r, "capability_missing") || str_eq(r, "audience_mismatch") || str_eq(r, "namespace_denied") || str_eq(r, "policy_widening") || str_eq(r, "peer_unauthorized") || str_eq(r, "peer_auth_expired") || str_eq(r, "proof_invalid") || str_eq(r, "proof_missing"))
+end
+
+pure fn is_conflict_reason(r: Utf8<0, 64>) -> Bool
+    (str_eq(r, "event_conflict") || str_eq(r, "version_conflict") || str_eq(r, "duplicate_active") || str_eq(r, "lease_lost") || str_eq(r, "stale_epoch") || str_eq(r, "receipt_mismatch") || str_eq(r, "ambiguous_effect") || str_eq(r, "apply_obsolete") || str_eq(r, "apply_superseded") || str_eq(r, "apply_quarantined") || str_eq(r, "claim_revoked") || str_eq(r, "claim_quarantined") || str_eq(r, "claim_stale") || str_eq(r, "predecessor_rejected"))
+end
+
+pure fn is_transient_reason(r: Utf8<0, 64>) -> Bool
+    (str_eq(r, "rate_limited") || str_eq(r, "quota_active") || str_eq(r, "quota_daily") || str_eq(r, "quota_root") || str_eq(r, "deadline_exceeded") || str_eq(r, "capacity_exhausted") || str_eq(r, "backpressure") || str_eq(r, "unavailable"))
+end
+
+export decision classify_reason_kind(reason: Utf8<0, 64>) -> Utf8<0, 32>
+    if is_invalid_reason(reason) then
+        "invalid"
+    else
+        if is_denied_reason(reason) then
+            "denied"
+        else
+            if is_conflict_reason(reason) then
+                "conflict"
+            else
+                if is_transient_reason(reason) then
+                    "transient"
+                else
+                    if str_eq(reason, "timeout_uncertain") || str_eq(reason, "apply_unknown") || str_eq(reason, "unknown") then
+                        "unknown"
+                    else
+                        if str_eq(reason, "unsupported") || str_eq(reason, "schema_incompatible") || str_eq(reason, "hop_budget_exceeded") then
+                            "unsupported"
+                        else
+                            "permanent"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision is_valid_workflow_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "ready") || str_eq(s, "running") || str_eq(s, "waiting") || str_eq(s, "blocked") || str_eq(s, "succeeded") || str_eq(s, "failed") || str_eq(s, "cancelled") || str_eq(s, "timed_out") || str_eq(s, "uncertain")
+end
+
+export decision is_terminal_workflow_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "succeeded") || str_eq(s, "failed") || str_eq(s, "cancelled") || str_eq(s, "timed_out")
+end
+
+export decision can_transition_workflow(from_s: Utf8<0, 64>, to_s: Utf8<0, 64>) -> Bool
+    if !is_valid_workflow_status(from_s) || !is_valid_workflow_status(to_s) then
+        false
+    else
+        if is_terminal_workflow_status(from_s) then
+            false
+        else
+            if str_eq(from_s, "ready") then
+                str_eq(to_s, "running") || str_eq(to_s, "cancelled") || str_eq(to_s, "timed_out") || str_eq(to_s, "failed")
+            else
+                if str_eq(from_s, "running") then
+                    str_eq(to_s, "waiting") || str_eq(to_s, "blocked") || str_eq(to_s, "succeeded") || str_eq(to_s, "failed") || str_eq(to_s, "cancelled") || str_eq(to_s, "timed_out") || str_eq(to_s, "uncertain")
+                else
+                    # waiting, blocked, or uncertain
+                    str_eq(to_s, "running") || str_eq(to_s, "blocked") || str_eq(to_s, "waiting") || str_eq(to_s, "succeeded") || str_eq(to_s, "failed") || str_eq(to_s, "cancelled") || str_eq(to_s, "timed_out") || str_eq(to_s, "uncertain")
+                end
+            end
+        end
+    end
+end
+
+export decision is_valid_effect_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "pending") || str_eq(s, "sending") || str_eq(s, "submitted") || str_eq(s, "running") || str_eq(s, "completed") || str_eq(s, "accepted") || str_eq(s, "rejected") || str_eq(s, "failed") || str_eq(s, "cancelled") || str_eq(s, "unknown") || str_eq(s, "superseded")
+end
+
+export decision is_terminal_effect_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "accepted") || str_eq(s, "rejected") || str_eq(s, "failed") || str_eq(s, "cancelled") || str_eq(s, "superseded")
+end
+
+export decision can_transition_effect(from_s: Utf8<0, 64>, to_s: Utf8<0, 64>) -> Bool
+    if !is_valid_effect_status(from_s) || !is_valid_effect_status(to_s) then
+        false
+    else
+        if is_terminal_effect_status(from_s) then
+            false
+        else
+            if str_eq(from_s, "pending") then
+                str_eq(to_s, "sending") || str_eq(to_s, "submitted") || str_eq(to_s, "running") || str_eq(to_s, "cancelled") || str_eq(to_s, "superseded") || str_eq(to_s, "failed")
+            else
+                if str_eq(from_s, "sending") then
+                    str_eq(to_s, "submitted") || str_eq(to_s, "running") || str_eq(to_s, "completed") || str_eq(to_s, "unknown") || str_eq(to_s, "failed") || str_eq(to_s, "cancelled") || str_eq(to_s, "superseded")
+                else
+                    if str_eq(from_s, "submitted") || str_eq(from_s, "running") then
+                        str_eq(to_s, "running") || str_eq(to_s, "completed") || str_eq(to_s, "accepted") || str_eq(to_s, "rejected") || str_eq(to_s, "failed") || str_eq(to_s, "cancelled") || str_eq(to_s, "unknown") || str_eq(to_s, "superseded")
+                    else
+                        # completed or unknown
+                        str_eq(to_s, "accepted") || str_eq(to_s, "rejected") || str_eq(to_s, "failed") || str_eq(to_s, "cancelled") || str_eq(to_s, "superseded")
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision is_valid_verify_level(v: Utf8<0, 64>) -> Bool
+    str_eq(v, "accepted") || str_eq(v, "completed")
+end
+
+export decision supports_verify_level(levels: Seq<Utf8<0, 64>, 0, 16>, req: Utf8<0, 64>) -> Bool
+    fold levels init false max_steps 16 |acc, lvl|
+        if acc || str_eq(lvl, req) then
+            fold_break(true)
+        else
+            fold_continue(false)
+        end
+    end
+end
+
+export decision is_valid_effect_mode(m: Utf8<0, 64>) -> Bool
+    str_eq(m, "read_only") || str_eq(m, "repeatable") || str_eq(m, "irreversible")
+end
+
+export decision is_valid_misfire_policy(p: Utf8<0, 64>) -> Bool
+    str_eq(p, "skip") || str_eq(p, "coalesce") || str_eq(p, "catch_up")
+end
+
+export decision is_valid_guard_on_stale(g: Utf8<0, 64>) -> Bool
+    str_eq(g, "revalidate_and_resume") || str_eq(g, "block")
+end
+
+export decision is_valid_apply_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "apply_prepared") || str_eq(s, "applied") || str_eq(s, "postimage_observed") || str_eq(s, "quarantined") || str_eq(s, "superseded") || str_eq(s, "obsolete") || str_eq(s, "apply_unknown")
+end
+
+export decision can_transition_apply(from_s: Utf8<0, 64>, to_s: Utf8<0, 64>) -> Bool
+    if !is_valid_apply_status(from_s) || !is_valid_apply_status(to_s) then
+        false
+    else
+        if str_eq(from_s, "apply_prepared") then
+            str_eq(to_s, "applied") || str_eq(to_s, "quarantined") || str_eq(to_s, "superseded") || str_eq(to_s, "obsolete") || str_eq(to_s, "apply_unknown")
+        else
+            if str_eq(from_s, "applied") then
+                str_eq(to_s, "postimage_observed") || str_eq(to_s, "quarantined") || str_eq(to_s, "superseded")
+            else
+                if str_eq(from_s, "apply_unknown") then
+                    str_eq(to_s, "applied") || str_eq(to_s, "postimage_observed") || str_eq(to_s, "quarantined") || str_eq(to_s, "superseded") || str_eq(to_s, "obsolete")
+                else
+                    false
+                end
+            end
+        end
+    end
+end
+
+export decision is_valid_trace_kind(k: Utf8<0, 64>) -> Bool
+    str_eq(k, "ingress") || str_eq(k, "delivery") || str_eq(k, "decision") || str_eq(k, "timer") || str_eq(k, "start") || str_eq(k, "observation") || str_eq(k, "verification") || str_eq(k, "apply") || str_eq(k, "guard") || str_eq(k, "crash") || str_eq(k, "recovery") || str_eq(k, "audit")
+end
+
+export decision is_valid_federation_frame_kind(k: Utf8<0, 64>) -> Bool
+    str_eq(k, "dispatch") || str_eq(k, "event") || str_eq(k, "ack") || str_eq(k, "receipt")
+end
+
+# ---------------------------------------------------------------------------
+# Freshness, Staleness, Quarantine & Trigger / Guard Evaluators
+# ---------------------------------------------------------------------------
+
+export decision evaluate_claim_freshness(inp: ClaimFreshnessInput) -> ClaimFreshnessDecision
+    if !inp.present then
+        ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: false, stale_kind: "missing", revalidatable: true }
+    else
+        if inp.quarantined then
+            ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: true, stale_kind: "quarantined", revalidatable: false }
+        else
+            if inp.revoked then
+                ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: true, stale_kind: "revoked", revalidatable: false }
+            else
+                if inp.generation_mismatch then
+                    ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: true, stale_kind: "generation_mismatch", revalidatable: false }
+                else
+                    if inp.expired then
+                        ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: false, stale_kind: "expired", revalidatable: true }
+                    else
+                        if inp.upstream_revised then
+                            ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: false, stale_kind: "upstream_revised", revalidatable: true }
+                        else
+                            if inp.upstream_expired then
+                                ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: false, stale_kind: "upstream_expired", revalidatable: true }
+                            else
+                                if inp.upstream_stale then
+                                    ClaimFreshnessDecision { fresh: false, stale: true, quarantine_required: false, stale_kind: "upstream_stale", revalidatable: true }
+                                else
+                                    ClaimFreshnessDecision { fresh: true, stale: false, quarantine_required: false, stale_kind: "", revalidatable: true }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision evaluate_guard_policy(inp: GuardEvalInput) -> GuardEvalDecision
+    let counts: (UInt64, UInt64, UInt64, Bool) = fold inp.claims init (0u64, 0u64, 0u64, true) max_steps 128 |acc, c|
+        let ev: ClaimFreshnessDecision = evaluate_claim_freshness(c)
+        let s_inc: UInt64 = if ev.stale then 1u64 else 0u64 end
+        let q_inc: UInt64 = if ev.quarantine_required then 1u64 else 0u64 end
+        let r_inc: UInt64 = if c.revoked then 1u64 else 0u64 end
+        let next_reval: Bool = acc.3 && ev.revalidatable
+        fold_continue((acc.0 + s_inc, acc.1 + q_inc, acc.2 + r_inc, next_reval))
+    end
+    let stale_n: UInt64 = counts.0
+    let quar_n: UInt64 = counts.1
+    let rev_n: UInt64 = counts.2
+    let all_reval: Bool = counts.3
+    if stale_n == 0u64 then
+        GuardEvalDecision {
+            outcome: "allow",
+            reason: "",
+            stale_count: 0u64,
+            quarantined_count: 0u64,
+            revoked_count: 0u64,
+            wait_deadline_s: inp.wait_deadline_s
+        }
+    else
+        if rev_n > 0u64 then
+            GuardEvalDecision {
+                outcome: "quarantine",
+                reason: "claim_revoked",
+                stale_count: stale_n,
+                quarantined_count: quar_n,
+                revoked_count: rev_n,
+                wait_deadline_s: inp.wait_deadline_s
+            }
+        else
+            if quar_n > 0u64 || !all_reval then
+                GuardEvalDecision {
+                    outcome: "quarantine",
+                    reason: "claim_quarantined",
+                    stale_count: stale_n,
+                    quarantined_count: quar_n,
+                    revoked_count: rev_n,
+                    wait_deadline_s: inp.wait_deadline_s
+                }
+            else
+                if str_eq(inp.on_stale, "block") then
+                    GuardEvalDecision {
+                        outcome: "block",
+                        reason: "claim_stale",
+                        stale_count: stale_n,
+                        quarantined_count: 0u64,
+                        revoked_count: 0u64,
+                        wait_deadline_s: inp.wait_deadline_s
+                    }
+                else
+                    if str_eq(inp.on_stale, "revalidate_and_resume") then
+                        GuardEvalDecision {
+                            outcome: "wait",
+                            reason: "claim_stale",
+                            stale_count: stale_n,
+                            quarantined_count: 0u64,
+                            revoked_count: 0u64,
+                            wait_deadline_s: inp.wait_deadline_s
+                        }
+                    else
+                        GuardEvalDecision {
+                            outcome: "block",
+                            reason: "invalid_registry",
+                            stale_count: stale_n,
+                            quarantined_count: 0u64,
+                            revoked_count: 0u64,
+                            wait_deadline_s: inp.wait_deadline_s
+                        }
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision evaluate_event_trigger(inp: TriggerEvalInput) -> Bool
+    if !str_eq(inp.trigger_source, inp.event_source) || !str_eq(inp.trigger_type, inp.event_type) then
+        false
+    else
+        let mk_n: UInt64 = inp.match_keys.len()
+        if mk_n != inp.match_vals.len() || inp.data_keys.len() != inp.data_vals.len() then
+            false
+        else
+            repeat max_iters 65 with i: UInt64 = 0u64
+                if i >= mk_n then
+                    break true
+                end
+                let mk: Utf8<0, 128> = inp.match_keys.get(i).unwrap_or("")
+                let mv: Utf8<0, 512> = inp.match_vals.get(i).unwrap_or("")
+                let dn: UInt64 = inp.data_keys.len()
+                let found: Bool = repeat max_iters 257 with j: UInt64 = 0u64
+                    if j >= dn then
+                        break false
+                    end
+                    let dk: Utf8<0, 128> = inp.data_keys.get(j).unwrap_or("")
+                    let dv: Utf8<0, 512> = inp.data_vals.get(j).unwrap_or("")
+                    if str_eq(dk, mk) && str_eq(dv, mv) then
+                        break true
+                    end
+                    continue(j + 1u64)
+                end
+                if !found then
+                    break false
+                end
+                continue(i + 1u64)
+            end
+        end
+    end
+end
+
+export decision misfire_dispatch_count(policy: Utf8<0, 32>, missed: Int64, catch_up_limit: Int64) -> Int64
+    if missed <= 0i64 then
+        0i64
+    else
+        if str_eq(policy, "skip") then
+            0i64
+        else
+            if str_eq(policy, "coalesce") then
+                1i64
+            else
+                if str_eq(policy, "catch_up") then
+                    let cap: Int64 = if catch_up_limit <= 0i64 then 100i64 else catch_up_limit end
+                    if missed < cap then missed else cap end
+                else
+                    0i64
+                end
+            end
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Identifier, Digest, Handle, Topic, Ref, Cron & UTC Timestamp Validators
+# ---------------------------------------------------------------------------
+
+export pure fn validate_lower_hex_sha256(raw: Utf8<0, 65536>, label: Utf8<0, 64>) -> ValidationOutcome
+    let n: UInt64 = raw.byte_len()
+    if n != 64u64 then
+        err_outcome("invalid_id", label.concat(" must be 64 lowercase hex chars"))
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_outcome()
+            end
+            let b: UInt8 = raw.byte_at(i).unwrap_or(0u8)
+            if !is_lower_hex(b) then
+                break err_outcome("invalid_id", label.concat(" contains non-lowercase-hex char"))
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+export pure fn validate_id(id: Utf8<0, 65536>) -> ValidationOutcome
+    let n: UInt64 = id.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_outcome("invalid_id", "id length outside [1, 128]")
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_outcome()
+            end
+            let b: UInt8 = id.byte_at(i).unwrap_or(0u8)
+            if !is_ascii_alpha_num(b) && !is_id_punct(b) then
+                break err_outcome("invalid_id", "id contains invalid character")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+export pure fn validate_handle(h: Utf8<0, 65536>) -> ValidationOutcome
+    let n: UInt64 = h.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_outcome("invalid_id", "handle length outside [1, 128]")
+    else
+        if h.contains("..") then
+            err_outcome("invalid_id", "handle contains disallowed '..'")
+        else
+            let first: UInt8 = h.byte_at(0u64).unwrap_or(0u8)
+            if !is_ascii_alpha_num(first) then
+                err_outcome("invalid_id", "handle must start with ASCII letter or digit")
+            else
+                repeat max_iters 129 with i: UInt64 = 1u64
+                    if i >= n then
+                        break ok_outcome()
+                    end
+                    let b: UInt8 = h.byte_at(i).unwrap_or(0u8)
+                    if !is_ascii_alpha_num(b) && !is_id_punct(b) && b != 58u8 then
+                        break err_outcome("invalid_id", "handle contains invalid character")
+                    end
+                    continue(i + 1u64)
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_topic(topic: Utf8<0, 65536>) -> ValidationOutcome
+    let n: UInt64 = topic.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_outcome("invalid_topic", "topic length outside [1, 128]")
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64, seg_len: UInt64 = 0u64
+            if i >= n then
+                if seg_len == 0u64 then
+                    break err_outcome("invalid_topic", "topic contains empty segment")
+                else
+                    break ok_outcome()
+                end
+            end
+            let b: UInt8 = topic.byte_at(i).unwrap_or(0u8)
+            if b == 46u8 then
+                if seg_len == 0u64 then
+                    break err_outcome("invalid_topic", "topic contains empty segment")
+                end
+                continue(i + 1u64, 0u64)
+            else
+                if seg_len == 0u64 then
+                    if !is_ascii_lower_alpha(b) then
+                        break err_outcome("invalid_topic", "topic segment must start with lowercase ASCII letter")
+                    end
+                    continue(i + 1u64, 1u64)
+                else
+                    if !is_ascii_lower_alpha(b) && !is_ascii_digit(b) && b != 95u8 && b != 45u8 then
+                        break err_outcome("invalid_topic", "topic contains invalid char")
+                    end
+                    continue(i + 1u64, seg_len + 1u64)
+                end
+            end
+        end
+    end
+end
+
+export decision is_reserved_topic(topic: Utf8<0, 65536>) -> Bool
+    str_eq(topic, "admission.deferred") || topic.starts_with("eventum.") || topic.starts_with("vestigium.") || topic.starts_with("workflow.") || topic.starts_with("effect.") || topic.starts_with("timer.")
+end
+
+export pure fn validate_bounded_ref(ref_str: Utf8<0, 65536>, label: Utf8<0, 64>) -> ValidationOutcome
+    let n: UInt64 = ref_str.byte_len()
+    if n == 0u64 || n > 256u64 then
+        err_outcome("invalid_id", label.concat(" length outside [1, 256]"))
+    else
+        repeat max_iters 257 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_outcome()
+            end
+            let b: UInt8 = ref_str.byte_at(i).unwrap_or(0u8)
+            if b < 32u8 || b == 127u8 then
+                break err_outcome("invalid_id", label.concat(" contains control character"))
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn colon_step(idx: UInt64, b: UInt8, col_i: Int64, col_cnt: UInt64) -> (Int64, UInt64)
+    if b == 58u8 then
+        ((idx as Int64), col_cnt + 1u64)
+    else
+        (col_i, col_cnt)
+    end
+end
+
+pure fn cron_scan_step(b: UInt8, fields: UInt64, in_w: Bool, star: Bool, dom_s: Bool, dow_s: Bool) -> (UInt64, Bool, Bool, Bool, Bool)
+    if is_whitespace_byte(b) then
+        if in_w then
+            let nf: UInt64 = fields + 1u64
+            let nd: Bool = if fields == 2u64 then star else dom_s end
+            let nw: Bool = if fields == 4u64 then star else dow_s end
+            (nf, false, true, nd, nw)
+        else
+            (fields, false, true, dom_s, dow_s)
+        end
+    else
+        if !in_w then
+            (fields, true, b == 42u8, dom_s, dow_s)
+        else
+            (fields, true, false, dom_s, dow_s)
+        end
+    end
+end
+
+export pure fn validate_fixture_handle(h: Utf8<0, 65536>) -> ValidationOutcome
+    let n: UInt64 = h.byte_len()
+    if n == 0u64 || n > 256u64 then
+        err_outcome("invalid_id", "fixture handle must match target:ordinal")
+    else
+        let split_res: (Int64, UInt64) = repeat max_iters 257 with i: UInt64 = 0u64, colon_idx: Int64 = -1i64, colon_cnt: UInt64 = 0u64
+            if i >= n then
+                break (colon_idx, colon_cnt)
+            end
+            let b: UInt8 = h.byte_at(i).unwrap_or(0u8)
+            let nx: (Int64, UInt64) = colon_step(i, b, colon_idx, colon_cnt)
+            continue(i + 1u64, nx.0, nx.1)
+        end
+        if split_res.1 != 1u64 || split_res.0 <= 0i64 then
+            err_outcome("invalid_id", "fixture handle must match target:ordinal")
+        else
+            let col_u: UInt64 = (split_res.0 as UInt64)
+            if col_u > 128u64 || col_u + 1u64 >= n then
+                err_outcome("invalid_id", "fixture handle ordinal must be positive integer")
+            else
+                let prefix_check: ValidationOutcome = repeat max_iters 129 with j: UInt64 = 0u64
+                    if j >= col_u then
+                        break ok_outcome()
+                    end
+                    let b: UInt8 = h.byte_at(j).unwrap_or(0u8)
+                    if !is_ascii_alpha_num(b) && !is_id_punct(b) then
+                        break err_outcome("invalid_id", "id contains invalid character")
+                    end
+                    continue(j + 1u64)
+                end
+                if !prefix_check.ok then
+                    prefix_check
+                else
+                    # Check positive integer ordinal (optional '+', ASCII digits > 0)
+                    let start_ord: UInt64 = col_u + 1u64
+                    let first_ord: UInt8 = h.byte_at(start_ord).unwrap_or(0u8)
+                    let ord_pos: UInt64 = if first_ord == 43u8 then start_ord + 1u64 else start_ord end
+                    if ord_pos >= n || (n - ord_pos) > 18u64 then
+                        err_outcome("invalid_id", "fixture handle ordinal must be positive integer")
+                    else
+                        let ord_val: Int64 = repeat max_iters 32 with k: UInt64 = ord_pos, acc: Int64 = 0i64
+                            if k >= n then
+                                break acc
+                            end
+                            let b: UInt8 = h.byte_at(k).unwrap_or(0u8)
+                            if !is_ascii_digit(b) then
+                                break -1i64
+                            end
+                            continue(k + 1u64, acc * 10i64 + ((b - 48u8) as Int64))
+                        end
+                        if ord_val < 1i64 then
+                            err_outcome("invalid_id", "fixture handle ordinal must be positive integer")
+                        else
+                            ok_outcome()
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_cron_five_field(expr: Utf8<0, 4096>) -> ValidationOutcome
+    let n: UInt64 = expr.byte_len()
+    if n == 0u64 then
+        err_outcome("invalid_cron", "cron must have exactly 5 fields")
+    else
+        let scan: (UInt64, Bool, Bool, Bool) = repeat max_iters 4097 with i: UInt64 = 0u64, fields: UInt64 = 0u64, in_word: Bool = false, word_is_star: Bool = true, dom_star: Bool = false, dow_star: Bool = false
+            if i >= n then
+                let final_fields: UInt64 = if in_word then fields + 1u64 else fields end
+                let final_dom: Bool = if in_word && fields == 2u64 then word_is_star else dom_star end
+                let final_dow: Bool = if in_word && fields == 4u64 then word_is_star else dow_star end
+                break (final_fields, final_dom, final_dow, false)
+            end
+            let b: UInt8 = expr.byte_at(i).unwrap_or(0u8)
+            let nx: (UInt64, Bool, Bool, Bool, Bool) = cron_scan_step(b, fields, in_word, word_is_star, dom_star, dow_star)
+            continue(i + 1u64, nx.0, nx.1, nx.2, nx.3, nx.4)
+        end
+        if scan.0 != 5u64 then
+            err_outcome("invalid_cron", "cron must have exactly 5 fields")
+        else
+            if !scan.1 && !scan.2 then
+                err_outcome("invalid_cron", "cron cannot constrain both day-of-month and weekday")
+            else
+                ok_outcome()
+            end
+        end
+    end
+end
+
+pure fn parse_two_digits(s: Utf8<0, 128>, idx: UInt64) -> Int64
+    let b0: UInt8 = s.byte_at(idx).unwrap_or(0u8)
+    let b1: UInt8 = s.byte_at(idx + 1u64).unwrap_or(0u8)
+    if !is_ascii_digit(b0) || !is_ascii_digit(b1) then
+        -1i64
+    else
+        ((b0 - 48u8) as Int64) * 10i64 + ((b1 - 48u8) as Int64)
+    end
+end
+
+pure fn parse_four_digits(s: Utf8<0, 128>, idx: UInt64) -> Int64
+    let hi: Int64 = parse_two_digits(s, idx)
+    let lo: Int64 = parse_two_digits(s, idx + 2u64)
+    if hi < 0i64 || lo < 0i64 then
+        -1i64
+    else
+        hi * 100i64 + lo
+    end
+end
+
+pure fn is_leap_year(y: Int64) -> Bool
+    (y % 4i64 == 0i64 && y % 100i64 != 0i64) || (y % 400i64 == 0i64)
+end
+
+pure fn days_in_month(y: Int64, m: Int64) -> Int64
+    if m == 2i64 then
+        if is_leap_year(y) then 29i64 else 28i64 end
+    else
+        if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 then
+            30i64
+        else
+            31i64
+        end
+    end
+end
+
+pure fn ts_err(msg: Utf8<0, 512>) -> TimestampOutcome
+    TimestampOutcome { ok: false, unix_secs: 0i64, nsec: 0i64, message: msg }
+end
+
+export pure fn parse_utc_timestamp(raw: Utf8<0, 128>) -> TimestampOutcome
+    let n: UInt64 = raw.byte_len()
+    if n < 20u64 || n > 30u64 then
+        ts_err("timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+    else
+        let b4: UInt8 = raw.byte_at(4u64).unwrap_or(0u8)
+        let b7: UInt8 = raw.byte_at(7u64).unwrap_or(0u8)
+        let b10: UInt8 = raw.byte_at(10u64).unwrap_or(0u8)
+        let b13: UInt8 = raw.byte_at(13u64).unwrap_or(0u8)
+        let b16: UInt8 = raw.byte_at(16u64).unwrap_or(0u8)
+        let blast: UInt8 = raw.byte_at(n - 1u64).unwrap_or(0u8)
+        if b4 != 45u8 || b7 != 45u8 || b10 != 84u8 || b13 != 58u8 || b16 != 58u8 || blast != 90u8 then
+            ts_err("timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+        else
+            let yr: Int64 = parse_four_digits(raw, 0u64)
+            let mo: Int64 = parse_two_digits(raw, 5u64)
+            let dy: Int64 = parse_two_digits(raw, 8u64)
+            let hr: Int64 = parse_two_digits(raw, 11u64)
+            let mn: Int64 = parse_two_digits(raw, 14u64)
+            let sc: Int64 = parse_two_digits(raw, 17u64)
+            let bad_cal: Bool = (yr < 0i64 || mo < 1i64 || mo > 12i64 || dy < 1i64 || dy > days_in_month(yr, mo) || hr < 0i64 || hr > 23i64 || mn < 0i64 || mn > 59i64 || sc < 0i64 || sc > 59i64)
+            if bad_cal then
+                ts_err("invalid UTC RFC 3339 calendar/time component")
+            else
+                let frac_res: (Bool, Int64) = if n == 20u64 then
+                    (true, 0i64)
+                else
+                    if raw.byte_at(19u64).unwrap_or(0u8) != 46u8 then
+                        (false, 0i64)
+                    else
+                        let frac_len: UInt64 = n - 21u64
+                        if frac_len == 0u64 || frac_len > 9u64 then
+                            (false, 0i64)
+                        else
+                            repeat max_iters 10 with k: UInt64 = 0u64, acc: Int64 = 0i64
+                                if k >= 9u64 then
+                                    break (true, acc)
+                                end
+                                if k < frac_len then
+                                    let fb: UInt8 = raw.byte_at(20u64 + k).unwrap_or(0u8)
+                                    if !is_ascii_digit(fb) then
+                                        break (false, 0i64)
+                                    end
+                                    continue(k + 1u64, acc * 10i64 + ((fb - 48u8) as Int64))
+                                else
+                                    continue(k + 1u64, acc * 10i64)
+                                end
+                            end
+                        end
+                    end
+                end
+                if !frac_res.0 then
+                    ts_err("timestamp fractional seconds must have 1..9 digits")
+                else
+                    let adj_y: Int64 = if mo <= 2i64 then yr - 1i64 else yr end
+                    let era: Int64 = if adj_y >= 0i64 then adj_y / 400i64 else (adj_y - 399i64) / 400i64 end
+                    let yoe: Int64 = adj_y - era * 400i64
+                    let adj_m: Int64 = if mo > 2i64 then mo - 3i64 else mo + 9i64 end
+                    let doy: Int64 = (153i64 * adj_m + 2i64) / 5i64 + dy - 1i64
+                    let doe: Int64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+                    let days: Int64 = era * 146097i64 + doe - 719468i64
+                    let secs: Int64 = days * 86400i64 + hr * 3600i64 + mn * 60i64 + sc
+                    TimestampOutcome { ok: true, unix_secs: secs, nsec: frac_res.1, message: "" }
+                end
+            end
+        end
+    end
+end
+
+export pure fn is_valid_delivery_status(s: Utf8<0, 64>) -> Bool
+    str_eq(s, "pending") || str_eq(s, "consumed") || str_eq(s, "dead_letter")
+end
+
+export pure fn is_valid_timer_kind(k: Utf8<0, 64>) -> Bool
+    str_eq(k, "schedule") || str_eq(k, "workflow_deadline") || str_eq(k, "step_deadline") || str_eq(k, "guard_deadline") || str_eq(k, "retry") || str_eq(k, "claim_expiry") || str_eq(k, "safety_sweep")
+end
+
+export pure fn is_valid_journal_entry_kind(k: Utf8<0, 64>) -> Bool
+    str_eq(k, "fact") || str_eq(k, "observation") || str_eq(k, "decision") || str_eq(k, "audit")
+end
+
+export pure fn eval_fresh_is_stale(present: Bool, revoked: Bool, quarantined: Bool, expired: Bool, dep_stale: Bool) -> Bool
+    evaluate_claim_freshness(ClaimFreshnessInput {
+        present: present,
+        revoked: revoked,
+        quarantined: quarantined,
+        expired: expired,
+        upstream_stale: dep_stale,
+        upstream_revised: false,
+        upstream_expired: false,
+        generation_mismatch: false
+    }).stale
+end
+
+export pure fn eval_fresh_quarantine_required(present: Bool, revoked: Bool, quarantined: Bool, expired: Bool, dep_stale: Bool) -> Bool
+    evaluate_claim_freshness(ClaimFreshnessInput {
+        present: present,
+        revoked: revoked,
+        quarantined: quarantined,
+        expired: expired,
+        upstream_stale: dep_stale,
+        upstream_revised: false,
+        upstream_expired: false,
+        generation_mismatch: false
+    }).quarantine_required
+end
+
+export pure fn id_is_valid(id: Utf8<0, 65536>) -> Bool
+    validate_id(id).ok
+end
+
+export pure fn topic_is_valid(topic: Utf8<0, 65536>) -> Bool
+    validate_topic(topic).ok
+end
+
+export pure fn cron_is_valid(expr: Utf8<0, 4096>) -> Bool
+    validate_cron_five_field(expr).ok
+end
+
+export pure fn utc_is_valid(raw: Utf8<0, 128>) -> Bool
+    parse_utc_timestamp(raw).ok
+end
+
+export pure fn utc_unix_secs(raw: Utf8<0, 128>) -> Int64
+    parse_utc_timestamp(raw).unix_secs
+end
+
+export pure fn error_is_retryable(kind: Utf8<0, 64>) -> Bool
+    classify_error_kind(kind).retryable
+end
+

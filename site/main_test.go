@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"html"
 	"io"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/eventum/internal/engine"
+	"github.com/WillBeebe/eventum/site/internal/policy"
+	"github.com/WillBeebe/eventum/site/internal/promisessurface"
 )
 
 func TestBuildAndVerifyRealSite(t *testing.T) {
@@ -226,5 +230,33 @@ func TestGuardrailsRejectUnsafeContent(t *testing.T) {
 	}
 	if err := run([]string{"-check", "-site", tmp}, io.Discard); err == nil {
 		t.Fatal("expected invalid vercel.json to fail -check")
+	}
+}
+
+func TestFariSourceHashSyncAndPromiseSurface(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want string
+	}{
+		{"policy.fari", policy.SourceSHA256},
+		{"promises_surface.fari", promisessurface.SourceSHA256},
+	} {
+		raw, err := os.ReadFile(tc.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		if got := hex.EncodeToString(sum[:]); got != tc.want {
+			t.Fatalf("%s generated Go code out of sync: got %s want %s", tc.src, got, tc.want)
+		}
+	}
+	rendered, err := renderPromiseCardsHTML()
+	if err != nil {
+		t.Fatalf("renderPromiseCardsHTML: %v", err)
+	}
+	for _, want := range []string{`class="trio gap"`, `<h3>Do this every time</h3>`, `<h3>Keep this true</h3>`, `<h3>If it can’t tell, it asks</h3>`} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("promise surface missing %q in %s", want, rendered)
+		}
 	}
 }

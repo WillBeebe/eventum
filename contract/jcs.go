@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"slices"
 	"strconv"
 	"time"
-	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/eventum/contract/internal/farijcs"
 )
 
 // StrictJSONOptions controls strict JSON parsing and validation rules.
@@ -49,36 +49,10 @@ func DefaultDocumentJSONOptions() StrictJSONOptions {
 	}
 }
 
-// jcsKind identifies a parsed strict JSON AST node.
-type jcsKind uint8
-
-const (
-	jcsNull jcsKind = iota
-	jcsBool
-	jcsInt
-	jcsString
-	jcsArray
-	jcsObject
-)
-
-type jcsMember struct {
-	Key   string
-	Value jcsValue
-}
-
-type jcsValue struct {
-	Kind    jcsKind
-	Bool    bool
-	Int     int64
-	Str     string
-	Array   []jcsValue
-	Members []jcsMember
-}
-
 // ValidateStrictJSON validates raw JSON bytes against opts without allocating
 // canonical output.
 func ValidateStrictJSON(raw []byte, opts StrictJSONOptions) error {
-	_, err := parseStrictJSON(raw, opts)
+	_, err := canonicalizeStrictJSON(raw, opts, "", false)
 	return err
 }
 
@@ -91,13 +65,7 @@ func CanonicalizeJSON(raw []byte) ([]byte, error) {
 // CanonicalizeJSONWithOptions strictly validates raw JSON under opts and emits
 // RFC 8785 (JCS) canonical UTF-8 JSON bytes.
 func CanonicalizeJSONWithOptions(raw []byte, opts StrictJSONOptions) ([]byte, error) {
-	val, err := parseStrictJSON(raw, opts)
-	if err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	writeJCS(&buf, val)
-	return buf.Bytes(), nil
+	return canonicalizeStrictJSON(raw, opts, "", true)
 }
 
 // CanonicalizeValue converts any JSON-compatible Go value (structs, maps,
@@ -105,13 +73,12 @@ func CanonicalizeJSONWithOptions(raw []byte, opts StrictJSONOptions) ([]byte, er
 // canonical UTF-8 JSON bytes. Floats (float32/float64) and invalid UTF-8 are
 // rejected.
 func CanonicalizeValue(v any) ([]byte, error) {
-	val, err := reflectToJCS(reflect.ValueOf(v), 0, MaxNestingDepth)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := reflectToRawJSON(&buf, reflect.ValueOf(v), 0, MaxNestingDepth); err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	writeJCS(&buf, val)
-	return buf.Bytes(), nil
+	opts := DefaultDocumentJSONOptions()
+	return canonicalizeStrictJSON(buf.Bytes(), opts, "", true)
 }
 
 // CanonicalDigest returns the lowercase hex SHA-256 digest of the RFC 8785 JCS
@@ -136,614 +103,343 @@ func CanonicalJSONDigest(raw []byte) (Digest, error) {
 	return Digest(hex.EncodeToString(sum[:])), nil
 }
 
-// parseStrictJSON implements an RFC 8259 strict parser with exact byte/depth
-// enforcement, UTF-8 validity, surrogate pair checking, duplicate key rejection,
-// no floats, safe int53 bounds, and trailing-token rejection.
-func parseStrictJSON(raw []byte, opts StrictJSONOptions) (jcsValue, error) {
+func canonicalizeStrictJSON(raw []byte, opts StrictJSONOptions, astSchema string, emitCanon bool) ([]byte, error) {
 	if opts.MaxBytes > 0 && len(raw) > opts.MaxBytes {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonEnvelopeTooLarge, fmt.Sprintf("JSON payload size %d exceeds max %d bytes", len(raw), opts.MaxBytes))
+		return nil, NewError(ErrKindInvalid, ReasonEnvelopeTooLarge, fmt.Sprintf("JSON payload size %d exceeds max %d bytes", len(raw), opts.MaxBytes))
+	}
+	if len(raw) > MaxDocumentBytes {
+		return nil, NewError(ErrKindInvalid, ReasonEnvelopeTooLarge, fmt.Sprintf("JSON payload size %d exceeds document max %d bytes", len(raw), MaxDocumentBytes))
 	}
 	if !utf8.Valid(raw) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidUTF8, "JSON payload contains invalid UTF-8")
+		return nil, NewError(ErrKindInvalid, ReasonInvalidUTF8, "JSON payload contains invalid UTF-8")
 	}
-	p := &jsonParser{
-		data: raw,
-		opts: opts,
-	}
-	p.skipWS()
-	if p.pos >= len(p.data) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "empty JSON payload")
-	}
-	val, err := p.parseValue(0)
+	res, err := farijcs.TryParseAndCanonicalizeJson(string(raw), farijcs.JcsOptions{
+		MaxBytes:            int64(opts.MaxBytes),
+		MaxDepth:            int64(opts.MaxDepth),
+		RejectFloats:        opts.RejectFloats,
+		RequireSafeInt:      opts.RequireSafeInt,
+		RejectDuplicateKeys: opts.RejectDuplicateKeys,
+		AstSchema:           astSchema,
+	}, emitCanon)
 	if err != nil {
-		return jcsValue{}, err
+		return nil, WrapError(ErrKindInvalid, ReasonInvalidJSON, "strict JSON parser failed", err)
 	}
-	p.skipWS()
-	if p.pos != len(p.data) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonTrailingData, fmt.Sprintf("unexpected trailing data at byte offset %d", p.pos))
+	if !res.Ok {
+		reason := ReasonCode(res.Reason)
+		if reason == "" {
+			reason = ReasonInvalidJSON
+		}
+		return nil, NewError(ErrKindInvalid, reason, res.Message)
 	}
-	return val, nil
+	if !emitCanon {
+		return nil, nil
+	}
+	return []byte(res.Canonical), nil
 }
 
-type jsonParser struct {
-	data []byte
-	pos  int
-	opts StrictJSONOptions
-}
-
-func (p *jsonParser) skipWS() {
-	for p.pos < len(p.data) {
-		switch p.data[p.pos] {
-		case ' ', '\t', '\r', '\n':
-			p.pos++
-		default:
-			return
+// decodeStrictJSON parses raw with the verified Fari 5 RFC 8259/8785 codec,
+// verifies exact case-sensitive struct field keys (rejecting unknown or
+// wrong-case keys and disallowed nulls), enforces AST-level schema constraints
+// via astSchema, and unmarshals into dst.
+func decodeStrictJSON(raw []byte, opts StrictJSONOptions, astSchema string, dst any) (map[string]any, error) {
+	canon, err := canonicalizeStrictJSON(raw, opts, "", true)
+	if err != nil {
+		return nil, err
+	}
+	rt := reflect.TypeOf(dst)
+	if rt == nil || rt.Kind() != reflect.Pointer {
+		return nil, NewError(ErrKindInvalid, ReasonInvalidJSON, "decode destination must be a non-nil pointer")
+	}
+	root, err := unmarshalExactAny(canon)
+	if err != nil {
+		return nil, WrapError(ErrKindInvalid, ReasonInvalidJSON, "strict JSON decode failed", err)
+	}
+	if err := verifyStrictKeysAny(root, rt.Elem()); err != nil {
+		return nil, err
+	}
+	if astSchema != "" {
+		astOpts := opts
+		astOpts.MaxBytes = 0
+		if _, err := canonicalizeStrictJSON(canon, astOpts, astSchema, false); err != nil {
+			return nil, err
 		}
 	}
+	if err := json.Unmarshal(canon, dst); err != nil {
+		return nil, WrapError(ErrKindInvalid, ReasonInvalidJSON, "strict JSON decode failed", err)
+	}
+	rootMap, _ := root.(map[string]any)
+	return rootMap, nil
 }
 
-func (p *jsonParser) parseValue(depth int) (jcsValue, error) {
-	p.skipWS()
-	if p.pos >= len(p.data) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "unexpected end of JSON input")
+func unmarshalExactAny(canon []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(canon))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
 	}
-	switch p.data[p.pos] {
-	case '{':
-		return p.parseObject(depth + 1)
-	case '[':
-		return p.parseArray(depth + 1)
-	case '"':
-		s, err := p.parseString()
+	return normalizeDecodedAny(v)
+}
+
+func normalizeDecodedAny(v any) (any, error) {
+	switch tv := v.(type) {
+	case json.Number:
+		n, err := strconv.ParseInt(tv.String(), 10, 64)
 		if err != nil {
-			return jcsValue{}, err
+			return nil, err
 		}
-		return jcsValue{Kind: jcsString, Str: s}, nil
-	case 't':
-		if bytes.HasPrefix(p.data[p.pos:], []byte("true")) {
-			p.pos += 4
-			return jcsValue{Kind: jcsBool, Bool: true}, nil
+		return n, nil
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			nv, err := normalizeDecodedAny(elem)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = nv
 		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid literal at offset %d", p.pos))
-	case 'f':
-		if bytes.HasPrefix(p.data[p.pos:], []byte("false")) {
-			p.pos += 5
-			return jcsValue{Kind: jcsBool, Bool: false}, nil
+		return out, nil
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			nv, err := normalizeDecodedAny(val)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = nv
 		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid literal at offset %d", p.pos))
-	case 'n':
-		if bytes.HasPrefix(p.data[p.pos:], []byte("null")) {
-			p.pos += 4
-			return jcsValue{Kind: jcsNull}, nil
-		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid literal at offset %d", p.pos))
+		return out, nil
 	default:
-		if p.data[p.pos] == '-' || (p.data[p.pos] >= '0' && p.data[p.pos] <= '9') {
-			return p.parseNumber()
-		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("unexpected character %q at offset %d", p.data[p.pos], p.pos))
+		return v, nil
 	}
 }
 
-func (p *jsonParser) parseObject(depth int) (jcsValue, error) {
-	if p.opts.MaxDepth > 0 && depth > p.opts.MaxDepth {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("JSON nesting depth %d exceeds max %d", depth, p.opts.MaxDepth))
-	}
-	p.pos++ // consume '{'
-	p.skipWS()
-	if p.pos >= len(p.data) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated JSON object")
-	}
-	if p.data[p.pos] == '}' {
-		p.pos++
-		return jcsValue{Kind: jcsObject}, nil
-	}
-
-	var seen map[string]struct{}
-	if p.opts.RejectDuplicateKeys {
-		seen = make(map[string]struct{})
-	}
-	var members []jcsMember
-	for {
-		p.skipWS()
-		if p.pos >= len(p.data) || p.data[p.pos] != '"' {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected object key string at offset %d", p.pos))
+// verifyStrictKeysAny ensures every JSON object mapped to a Go struct contains
+// only exact-case declared JSON tag names (preventing encoding/json's
+// case-insensitive field matching and rejecting unknown fields and nulls).
+func verifyStrictKeysAny(val any, rt reflect.Type) error {
+	for rt.Kind() == reflect.Pointer {
+		if val == nil {
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("null is not allowed for %s", rt.Elem().String()))
 		}
-		key, err := p.parseString()
-		if err != nil {
-			return jcsValue{}, err
+		rt = rt.Elem()
+	}
+	switch rt.Kind() {
+	case reflect.Interface:
+		return nil
+	case reflect.Struct:
+		obj, ok := val.(map[string]any)
+		if !ok || val == nil {
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected JSON object for %s", rt.Name()))
 		}
-		if p.opts.RejectDuplicateKeys {
-			if _, dup := seen[key]; dup {
-				return jcsValue{}, NewError(ErrKindInvalid, ReasonDuplicateKey, fmt.Sprintf("duplicate JSON object key %q", key))
+		allowed := make(map[string]reflect.Type, rt.NumField())
+		for i := 0; i < rt.NumField(); i++ {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
 			}
-			seen[key] = struct{}{}
-		}
-		p.skipWS()
-		if p.pos >= len(p.data) || p.data[p.pos] != ':' {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected ':' after key %q at offset %d", key, p.pos))
-		}
-		p.pos++
-		val, err := p.parseValue(depth)
-		if err != nil {
-			return jcsValue{}, err
-		}
-		members = append(members, jcsMember{Key: key, Value: val})
-
-		p.skipWS()
-		if p.pos >= len(p.data) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated JSON object")
-		}
-		if p.data[p.pos] == '}' {
-			p.pos++
-			return jcsValue{Kind: jcsObject, Members: members}, nil
-		}
-		if p.data[p.pos] != ',' {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected ',' or '}' at offset %d", p.pos))
-		}
-		p.pos++
-	}
-}
-
-func (p *jsonParser) parseArray(depth int) (jcsValue, error) {
-	if p.opts.MaxDepth > 0 && depth > p.opts.MaxDepth {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("JSON nesting depth %d exceeds max %d", depth, p.opts.MaxDepth))
-	}
-	p.pos++ // consume '['
-	p.skipWS()
-	if p.pos >= len(p.data) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated JSON array")
-	}
-	if p.data[p.pos] == ']' {
-		p.pos++
-		return jcsValue{Kind: jcsArray}, nil
-	}
-
-	var elems []jcsValue
-	for {
-		val, err := p.parseValue(depth)
-		if err != nil {
-			return jcsValue{}, err
-		}
-		elems = append(elems, val)
-		p.skipWS()
-		if p.pos >= len(p.data) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated JSON array")
-		}
-		if p.data[p.pos] == ']' {
-			p.pos++
-			return jcsValue{Kind: jcsArray, Array: elems}, nil
-		}
-		if p.data[p.pos] != ',' {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected ',' or ']' at offset %d", p.pos))
-		}
-		p.pos++
-	}
-}
-
-func (p *jsonParser) parseString() (string, error) {
-	p.pos++ // consume opening '"'
-	var out bytes.Buffer
-	for p.pos < len(p.data) {
-		c := p.data[p.pos]
-		if c == '"' {
-			p.pos++
-			return out.String(), nil
-		}
-		if c < 0x20 {
-			return "", NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("unescaped control character 0x%02x in string", c))
-		}
-		if c == '\\' {
-			p.pos++
-			if p.pos >= len(p.data) {
-				return "", NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated escape sequence in string")
+			name, _, skip := parseJSONTag(sf)
+			if skip {
+				continue
 			}
-			esc := p.data[p.pos]
-			p.pos++
-			switch esc {
-			case '"', '\\', '/':
-				out.WriteByte(esc)
-			case 'b':
-				out.WriteByte('\b')
-			case 'f':
-				out.WriteByte('\f')
-			case 'n':
-				out.WriteByte('\n')
-			case 'r':
-				out.WriteByte('\r')
-			case 't':
-				out.WriteByte('\t')
-			case 'u':
-				r, err := p.parseUnicodeEscape()
-				if err != nil {
-					return "", err
-				}
-				out.WriteRune(r)
-			default:
-				return "", NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid escape sequence \\%c", esc))
+			allowed[name] = sf.Type
+		}
+		for k, mv := range obj {
+			ft, exists := allowed[k]
+			if !exists {
+				return NewError(ErrKindInvalid, ReasonUnknownField, fmt.Sprintf("unknown or non-canonical JSON field %q in %s", k, rt.Name()))
 			}
-			continue
-		}
-		r, size := utf8.DecodeRune(p.data[p.pos:])
-		if r == utf8.RuneError && size == 1 {
-			return "", NewError(ErrKindInvalid, ReasonInvalidUTF8, "invalid UTF-8 rune in string")
-		}
-		out.Write(p.data[p.pos : p.pos+size])
-		p.pos += size
-	}
-	return "", NewError(ErrKindInvalid, ReasonInvalidJSON, "unterminated JSON string")
-}
-
-func (p *jsonParser) parseUnicodeEscape() (rune, error) {
-	u1, err := p.readHex4()
-	if err != nil {
-		return 0, err
-	}
-	if utf16.IsSurrogate(rune(u1)) {
-		// High surrogate must be immediately followed by \u<low surrogate>.
-		if u1 < 0xD800 || u1 > 0xDBFF {
-			return 0, NewError(ErrKindInvalid, ReasonInvalidUTF8, fmt.Sprintf("unpaired low UTF-16 surrogate \\u%04x", u1))
-		}
-		if p.pos+6 > len(p.data) || p.data[p.pos] != '\\' || p.data[p.pos+1] != 'u' {
-			return 0, NewError(ErrKindInvalid, ReasonInvalidUTF8, fmt.Sprintf("unpaired high UTF-16 surrogate \\u%04x", u1))
-		}
-		p.pos += 2
-		u2, err := p.readHex4()
-		if err != nil {
-			return 0, err
-		}
-		if u2 < 0xDC00 || u2 > 0xDFFF {
-			return 0, NewError(ErrKindInvalid, ReasonInvalidUTF8, fmt.Sprintf("invalid low UTF-16 surrogate \\u%04x", u2))
-		}
-		return utf16.DecodeRune(rune(u1), rune(u2)), nil
-	}
-	return rune(u1), nil
-}
-
-func (p *jsonParser) readHex4() (uint16, error) {
-	if p.pos+4 > len(p.data) {
-		return 0, NewError(ErrKindInvalid, ReasonInvalidJSON, "truncated \\uXXXX escape")
-	}
-	var val uint16
-	for i := 0; i < 4; i++ {
-		c := p.data[p.pos+i]
-		var nib uint16
-		switch {
-		case c >= '0' && c <= '9':
-			nib = uint16(c - '0')
-		case c >= 'a' && c <= 'f':
-			nib = uint16(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			nib = uint16(c-'A') + 10
-		default:
-			return 0, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid hex digit %q in \\uXXXX escape", c))
-		}
-		val = (val << 4) | nib
-	}
-	p.pos += 4
-	return val, nil
-}
-
-func (p *jsonParser) parseNumber() (jcsValue, error) {
-	start := p.pos
-	if p.data[p.pos] == '-' {
-		p.pos++
-		if p.pos >= len(p.data) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "dangling '-' in number")
-		}
-	}
-	if p.data[p.pos] == '0' {
-		p.pos++
-		if p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "leading zeros are forbidden in JSON numbers")
-		}
-	} else if p.data[p.pos] >= '1' && p.data[p.pos] <= '9' {
-		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
-			p.pos++
-		}
-	} else {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("invalid number at offset %d", start))
-	}
-
-	isFloat := false
-	if p.pos < len(p.data) && p.data[p.pos] == '.' {
-		isFloat = true
-		p.pos++
-		fracStart := p.pos
-		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
-			p.pos++
-		}
-		if p.pos == fracStart {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "missing fractional digits after '.'")
-		}
-	}
-	if p.pos < len(p.data) && (p.data[p.pos] == 'e' || p.data[p.pos] == 'E') {
-		isFloat = true
-		p.pos++
-		if p.pos < len(p.data) && (p.data[p.pos] == '+' || p.data[p.pos] == '-') {
-			p.pos++
-		}
-		expStart := p.pos
-		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
-			p.pos++
-		}
-		if p.pos == expStart {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "missing exponent digits")
-		}
-	}
-
-	raw := string(p.data[start:p.pos])
-	if isFloat {
-		if p.opts.RejectFloats {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonFloatNotAllowed, fmt.Sprintf("floating-point number %q is not permitted", raw))
-		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonFloatNotAllowed, fmt.Sprintf("floating-point number %q is unsupported in v1 contract", raw))
-	}
-
-	if raw == "-0" {
-		return jcsValue{Kind: jcsInt, Int: 0}, nil
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return jcsValue{}, WrapError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("integer %q out of int64 range", raw), err)
-	}
-	if p.opts.RequireSafeInt && (n < MinSafeInt || n > MaxSafeInt) {
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("integer %d outside exact JSON interoperable range [%d, %d]", n, MinSafeInt, MaxSafeInt))
-	}
-	return jcsValue{Kind: jcsInt, Int: n}, nil
-}
-
-// writeJCS emits val in strict RFC 8785 (JSON Canonicalization Scheme) form.
-func writeJCS(buf *bytes.Buffer, val jcsValue) {
-	switch val.Kind {
-	case jcsNull:
-		buf.WriteString("null")
-	case jcsBool:
-		if val.Bool {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case jcsInt:
-		buf.WriteString(strconv.FormatInt(val.Int, 10))
-	case jcsString:
-		writeJCSString(buf, val.Str)
-	case jcsArray:
-		buf.WriteByte('[')
-		for i, elem := range val.Array {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeJCS(buf, elem)
-		}
-		buf.WriteByte(']')
-	case jcsObject:
-		sorted := slices.Clone(val.Members)
-		slices.SortFunc(sorted, func(a, b jcsMember) int {
-			return compareUTF16(a.Key, b.Key)
-		})
-		buf.WriteByte('{')
-		for i, m := range sorted {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeJCSString(buf, m.Key)
-			buf.WriteByte(':')
-			writeJCS(buf, m.Value)
-		}
-		buf.WriteByte('}')
-	}
-}
-
-// writeJCSString formats s according to RFC 8785 §3.2.2.2:
-// only control characters U+0000..U+001F, '"' and '\\' are escaped;
-// '/' and all Unicode characters >= U+0020 (including '<', '>', '&', U+2028,
-// U+2029, and non-ASCII UTF-8) are emitted directly as UTF-8.
-func writeJCSString(buf *bytes.Buffer, s string) {
-	buf.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			buf.WriteString(`\"`)
-		case '\\':
-			buf.WriteString(`\\`)
-		case '\b':
-			buf.WriteString(`\b`)
-		case '\f':
-			buf.WriteString(`\f`)
-		case '\n':
-			buf.WriteString(`\n`)
-		case '\r':
-			buf.WriteString(`\r`)
-		case '\t':
-			buf.WriteString(`\t`)
-		default:
-			if r >= 0 && r < 0x20 {
-				fmt.Fprintf(buf, `\u%04x`, r)
-			} else {
-				buf.WriteRune(r)
+			if err := verifyStrictKeysAny(mv, ft); err != nil {
+				return err
 			}
 		}
-	}
-	buf.WriteByte('"')
-}
-
-// compareUTF16 compares two valid UTF-8 strings by their UTF-16 code unit
-// sequence as mandated by RFC 8785 §3.2.3.
-func compareUTF16(a, b string) int {
-	if a == b {
-		return 0
-	}
-	ia, ib := 0, 0
-	var qa, qb [2]uint16
-	na, nb := 0, 0
-	pa, pb := 0, 0
-
-	nextUnit := func(s string, idx *int, q *[2]uint16, n *int, pos *int) (uint16, bool) {
-		if *pos < *n {
-			u := q[*pos]
-			*pos++
-			return u, true
+		return nil
+	case reflect.Slice, reflect.Array:
+		arr, ok := val.([]any)
+		if !ok || val == nil {
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected JSON array for %s", rt.String()))
 		}
-		if *idx >= len(s) {
-			return 0, false
+		for _, elem := range arr {
+			if err := verifyStrictKeysAny(elem, rt.Elem()); err != nil {
+				return err
+			}
 		}
-		r, size := utf8.DecodeRuneInString(s[*idx:])
-		*idx += size
-		if r <= 0xFFFF {
-			return uint16(r), true
+		return nil
+	case reflect.Map:
+		obj, ok := val.(map[string]any)
+		if !ok || val == nil {
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("expected JSON object for %s", rt.String()))
 		}
-		r1, r2 := utf16.EncodeRune(r)
-		q[0] = uint16(r1)
-		q[1] = uint16(r2)
-		*n = 2
-		*pos = 1
-		return q[0], true
-	}
-
-	for {
-		ua, oka := nextUnit(a, &ia, &qa, &na, &pa)
-		ub, okb := nextUnit(b, &ib, &qb, &nb, &pb)
-		if !oka && !okb {
-			return 0
+		for _, mv := range obj {
+			if err := verifyStrictKeysAny(mv, rt.Elem()); err != nil {
+				return err
+			}
 		}
-		if !oka {
-			return -1
+		return nil
+	default:
+		if val == nil {
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("null is not allowed for scalar type %s", rt.String()))
 		}
-		if !okb {
-			return 1
-		}
-		if ua < ub {
-			return -1
-		}
-		if ua > ub {
-			return 1
-		}
+		return nil
 	}
 }
 
-// reflectToJCS converts an arbitrary Go value into a strict jcsValue AST.
-func reflectToJCS(rv reflect.Value, depth, maxDepth int) (jcsValue, error) {
+func reflectToRawJSON(buf *bytes.Buffer, rv reflect.Value, depth, maxDepth int) error {
 	if !rv.IsValid() {
-		return jcsValue{Kind: jcsNull}, nil
+		buf.WriteString("null")
+		return nil
 	}
 	for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
-			return jcsValue{Kind: jcsNull}, nil
+			buf.WriteString("null")
+			return nil
 		}
 		rv = rv.Elem()
 	}
 
-	// Support json.Number explicitly without permitting floats.
 	if rv.Type() == reflect.TypeOf(json.Number("")) {
-		raw := rv.String()
-		return parseStrictJSON([]byte(raw), DefaultEventJSONOptions())
+		canon, err := canonicalizeStrictJSON([]byte(rv.String()), DefaultEventJSONOptions(), "", true)
+		if err != nil {
+			return err
+		}
+		buf.Write(canon)
+		return nil
 	}
 
-	// Normalize time.Time directly to canonical UTC RFC3339Nano.
 	if rv.CanInterface() {
 		if t, ok := rv.Interface().(time.Time); ok {
-			return jcsValue{Kind: jcsString, Str: FormatUTC(t)}, nil
+			b, _ := json.Marshal(FormatUTC(t))
+			buf.Write(b)
+			return nil
 		}
 		if tm, ok := rv.Interface().(json.Marshaler); ok {
 			b, err := tm.MarshalJSON()
 			if err != nil {
-				return jcsValue{}, WrapError(ErrKindInvalid, ReasonInvalidJSON, "MarshalJSON failed", err)
+				return WrapError(ErrKindInvalid, ReasonInvalidJSON, "MarshalJSON failed", err)
 			}
 			opts := DefaultDocumentJSONOptions()
 			opts.MaxDepth = maxDepth - depth
 			if opts.MaxDepth < 1 {
 				opts.MaxDepth = 1
 			}
-			return parseStrictJSON(b, opts)
+			canon, err := canonicalizeStrictJSON(b, opts, "", true)
+			if err != nil {
+				return err
+			}
+			buf.Write(canon)
+			return nil
 		}
 	}
 
 	switch rv.Kind() {
 	case reflect.Bool:
-		return jcsValue{Kind: jcsBool, Bool: rv.Bool()}, nil
+		if rv.Bool() {
+			buf.WriteString("true")
+		} else {
+			buf.WriteString("false")
+		}
+		return nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n := rv.Int()
 		if n < MinSafeInt || n > MaxSafeInt {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("integer %d outside exact JSON interoperable range", n))
+			return NewError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("integer %d outside exact JSON interoperable range", n))
 		}
-		return jcsValue{Kind: jcsInt, Int: n}, nil
+		buf.WriteString(strconv.FormatInt(n, 10))
+		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		u := rv.Uint()
 		if u > uint64(MaxSafeInt) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("unsigned integer %d exceeds exact JSON interoperable max %d", u, MaxSafeInt))
+			return NewError(ErrKindInvalid, ReasonIntOutOfRange, fmt.Sprintf("unsigned integer %d exceeds exact JSON interoperable max %d", u, MaxSafeInt))
 		}
-		return jcsValue{Kind: jcsInt, Int: int64(u)}, nil
+		buf.WriteString(strconv.FormatUint(u, 10))
+		return nil
 	case reflect.Float32, reflect.Float64:
 		f := rv.Float()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonFloatNotAllowed, "non-finite float is not permitted")
+			return NewError(ErrKindInvalid, ReasonFloatNotAllowed, "non-finite float is not permitted")
 		}
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonFloatNotAllowed, fmt.Sprintf("floating-point value %v is not permitted in canonical v1 data", f))
+		return NewError(ErrKindInvalid, ReasonFloatNotAllowed, fmt.Sprintf("floating-point value %v is not permitted in canonical v1 data", f))
 	case reflect.String:
 		s := rv.String()
 		if !utf8.ValidString(s) {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidUTF8, "string contains invalid UTF-8")
+			return NewError(ErrKindInvalid, ReasonInvalidUTF8, "string contains invalid UTF-8")
 		}
-		return jcsValue{Kind: jcsString, Str: s}, nil
+		b, _ := json.Marshal(s)
+		buf.Write(b)
+		return nil
 	case reflect.Slice:
 		if rv.IsNil() {
-			return jcsValue{Kind: jcsNull}, nil
+			buf.WriteString("null")
+			return nil
 		}
 		if depth+1 > maxDepth {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
+			return NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
 		}
-		elems := make([]jcsValue, rv.Len())
+		buf.WriteByte('[')
 		for i := 0; i < rv.Len(); i++ {
-			elem, err := reflectToJCS(rv.Index(i), depth+1, maxDepth)
-			if err != nil {
-				return jcsValue{}, err
+			if i > 0 {
+				buf.WriteByte(',')
 			}
-			elems[i] = elem
+			if err := reflectToRawJSON(buf, rv.Index(i), depth+1, maxDepth); err != nil {
+				return err
+			}
 		}
-		return jcsValue{Kind: jcsArray, Array: elems}, nil
+		buf.WriteByte(']')
+		return nil
 	case reflect.Array:
 		if depth+1 > maxDepth {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
+			return NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
 		}
-		elems := make([]jcsValue, rv.Len())
+		buf.WriteByte('[')
 		for i := 0; i < rv.Len(); i++ {
-			elem, err := reflectToJCS(rv.Index(i), depth+1, maxDepth)
-			if err != nil {
-				return jcsValue{}, err
+			if i > 0 {
+				buf.WriteByte(',')
 			}
-			elems[i] = elem
+			if err := reflectToRawJSON(buf, rv.Index(i), depth+1, maxDepth); err != nil {
+				return err
+			}
 		}
-		return jcsValue{Kind: jcsArray, Array: elems}, nil
+		buf.WriteByte(']')
+		return nil
 	case reflect.Map:
 		if rv.IsNil() {
-			return jcsValue{Kind: jcsNull}, nil
+			buf.WriteString("null")
+			return nil
 		}
 		if rv.Type().Key().Kind() != reflect.String {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, "map keys must be strings")
+			return NewError(ErrKindInvalid, ReasonInvalidJSON, "map keys must be strings")
 		}
 		if depth+1 > maxDepth {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
+			return NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
 		}
-		members := make([]jcsMember, 0, rv.Len())
+		buf.WriteByte('{')
 		iter := rv.MapRange()
+		first := true
 		for iter.Next() {
 			k := iter.Key().String()
 			if !utf8.ValidString(k) {
-				return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidUTF8, "map key contains invalid UTF-8")
+				return NewError(ErrKindInvalid, ReasonInvalidUTF8, "map key contains invalid UTF-8")
 			}
-			val, err := reflectToJCS(iter.Value(), depth+1, maxDepth)
-			if err != nil {
-				return jcsValue{}, err
+			if !first {
+				buf.WriteByte(',')
 			}
-			members = append(members, jcsMember{Key: k, Value: val})
+			first = false
+			kb, _ := json.Marshal(k)
+			buf.Write(kb)
+			buf.WriteByte(':')
+			if err := reflectToRawJSON(buf, iter.Value(), depth+1, maxDepth); err != nil {
+				return err
+			}
 		}
-		return jcsValue{Kind: jcsObject, Members: members}, nil
+		buf.WriteByte('}')
+		return nil
 	case reflect.Struct:
 		if depth+1 > maxDepth {
-			return jcsValue{}, NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
+			return NewError(ErrKindInvalid, ReasonNestingTooDeep, fmt.Sprintf("nesting depth exceeds max %d", maxDepth))
 		}
 		rt := rv.Type()
-		members := make([]jcsMember, 0, rt.NumField())
+		buf.WriteByte('{')
+		first := true
 		for i := 0; i < rt.NumField(); i++ {
 			sf := rt.Field(i)
 			if !sf.IsExported() {
@@ -757,15 +453,21 @@ func reflectToJCS(rv reflect.Value, depth, maxDepth int) (jcsValue, error) {
 			if omitEmpty && isEmptyValue(fv) {
 				continue
 			}
-			val, err := reflectToJCS(fv, depth+1, maxDepth)
-			if err != nil {
-				return jcsValue{}, err
+			if !first {
+				buf.WriteByte(',')
 			}
-			members = append(members, jcsMember{Key: name, Value: val})
+			first = false
+			kb, _ := json.Marshal(name)
+			buf.Write(kb)
+			buf.WriteByte(':')
+			if err := reflectToRawJSON(buf, fv, depth+1, maxDepth); err != nil {
+				return err
+			}
 		}
-		return jcsValue{Kind: jcsObject, Members: members}, nil
+		buf.WriteByte('}')
+		return nil
 	default:
-		return jcsValue{}, NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("unsupported type %s for canonical JSON", rv.Type()))
+		return NewError(ErrKindInvalid, ReasonInvalidJSON, fmt.Sprintf("unsupported type %s for canonical JSON", rv.Type()))
 	}
 }
 
@@ -804,34 +506,5 @@ func isEmptyValue(v reflect.Value) bool {
 		return v.IsNil()
 	default:
 		return v.IsZero()
-	}
-}
-
-// toNativeValue converts a jcsValue into plain Go values (nil, bool, int64,
-// string, []any, map[string]any) suitable for validated event data maps.
-func toNativeValue(v jcsValue) any {
-	switch v.Kind {
-	case jcsNull:
-		return nil
-	case jcsBool:
-		return v.Bool
-	case jcsInt:
-		return v.Int
-	case jcsString:
-		return v.Str
-	case jcsArray:
-		out := make([]any, len(v.Array))
-		for i, elem := range v.Array {
-			out[i] = toNativeValue(elem)
-		}
-		return out
-	case jcsObject:
-		out := make(map[string]any, len(v.Members))
-		for _, m := range v.Members {
-			out[m.Key] = toNativeValue(m.Value)
-		}
-		return out
-	default:
-		return nil
 	}
 }

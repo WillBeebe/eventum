@@ -1,0 +1,1479 @@
+fari 5
+
+export application contract_registry
+
+profile
+    name "eventum_contract_registry"
+    max_loop_steps 262144
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export record ValidationOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+end
+
+export record DagNodeInput
+    id: Utf8<0, 256>
+    deps: Seq<Utf8<0, 256>, 0, 128>
+end
+
+export record EventInput
+    schema: Utf8<0, 128>
+    namespace: Utf8<0, 256>
+    source: Utf8<0, 256>
+    id: Utf8<0, 256>
+    ev_type: Utf8<0, 256>
+    subject: Utf8<0, 256>
+    occurred_at: Utf8<0, 128>
+    correlation: Utf8<0, 256>
+end
+
+export record LimitsSpec
+    active: Int64
+    daily_starts: Int64
+    root_starts: Int64
+    depth: Int64
+    max_steps: Int64
+    max_pending_deliveries: Int64
+    max_journal_bytes: Int64
+end
+
+export record TargetSpec
+    id: Utf8<0, 256>
+    pipeline: Utf8<0, 256>
+    verify: Utf8<0, 64>
+    adapter: Utf8<0, 256>
+    content_digest: Utf8<0, 128>
+    effect_mode: Utf8<0, 64>
+    requires_precondition: Bool
+    remote_peer: Utf8<0, 256>
+end
+
+export record GraphSpec
+    id: Utf8<0, 256>
+    epoch: UInt64
+    storage_alias: Utf8<0, 256>
+    expected_identity: Utf8<0, 256>
+    has_allowed_writers: Bool
+    allowed_writers: Seq<Utf8<0, 256>, 0, 128>
+    sweep_interval_s: Int64
+    require_revocation: Bool
+end
+
+export record GuardSpec
+    graph: Utf8<0, 256>
+    claims: Seq<Utf8<0, 256>, 0, 128>
+    on_stale: Utf8<0, 64>
+    wait_deadline_s: Int64
+end
+
+export record StepSpec
+    id: Utf8<0, 256>
+    target: Utf8<0, 256>
+    has_input: Bool
+    input: Seq<Utf8<0, 256>, 0, 128>
+    has_after: Bool
+    after: Seq<Utf8<0, 256>, 0, 128>
+    attempts: Int64
+    retry_delays_s: Seq<Int64, 0, 64>
+    deadline_s: Int64
+    optional: Bool
+    has_requires_fresh: Bool
+    requires_fresh: GuardSpec
+end
+
+export record EventTriggerSpec
+    source: Utf8<0, 256>
+    ev_type: Utf8<0, 256>
+    match_keys: Seq<Utf8<0, 256>, 0, 64>
+end
+
+export record ScheduleSpec
+    cron: Utf8<0, 256>
+    at: Utf8<0, 128>
+    zone: Utf8<0, 64>
+    misfire: Utf8<0, 64>
+    catch_up_limit: Int64
+end
+
+export record WorkflowSpec
+    orig_index: UInt64
+    id: Utf8<0, 256>
+    version: UInt64
+    deadline_s: Int64
+    has_on: Bool
+    on: EventTriggerSpec
+    has_schedule: Bool
+    schedule: ScheduleSpec
+    steps: Seq<StepSpec, 0, 128>
+    has_emits: Bool
+    emits: Seq<Utf8<0, 256>, 0, 128>
+end
+
+export record MaintenanceSpec
+    graph: Utf8<0, 256>
+    claim: Utf8<0, 256>
+    target: Utf8<0, 256>
+    node: Utf8<0, 256>
+    ttl_s: Int64
+    attempts: Int64
+    deadline_s: Int64
+    verify: Utf8<0, 64>
+    concurrency: Int64
+    retry_delays_s: Seq<Int64, 0, 64>
+end
+
+export record PeerSpec
+    id: Utf8<0, 256>
+    audience: Utf8<0, 256>
+    has_export_topics: Bool
+    export_topics: Seq<Utf8<0, 256>, 0, 128>
+    has_allowed_targets: Bool
+    allowed_targets: Seq<Utf8<0, 256>, 0, 128>
+    max_hops: Int64
+end
+
+export record UnresolvedAlias
+    kind: Utf8<0, 32>
+    id: Utf8<0, 256>
+    alias: Utf8<0, 256>
+end
+
+export record RegistryInput
+    schema: Utf8<0, 128>
+    namespace: Utf8<0, 256>
+    has_limits: Bool
+    limits: LimitsSpec
+    has_targets: Bool
+    targets: Seq<TargetSpec, 0, 256>
+    graphs: Seq<GraphSpec, 0, 64>
+    workflows: Seq<WorkflowSpec, 0, 128>
+    maintenance: Seq<MaintenanceSpec, 0, 128>
+    peers: Seq<PeerSpec, 0, 64>
+end
+
+export record NormalizeRegistryOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+    schema: Utf8<0, 128>
+    namespace: Utf8<0, 256>
+    limits: LimitsSpec
+    targets: Seq<TargetSpec, 0, 256>
+    graphs: Seq<GraphSpec, 0, 64>
+    workflows: Seq<WorkflowSpec, 0, 128>
+    maintenance: Seq<MaintenanceSpec, 0, 128>
+    peers: Seq<PeerSpec, 0, 64>
+    unresolved_aliases: Seq<UnresolvedAlias, 0, 512>
+end
+
+export record DepSnapshotPinInput
+    dep_id: Utf8<0, 256>
+    revision: UInt64
+    evidence_sha256: Utf8<0, 128>
+end
+
+export record ClaimPinEntryInput
+    id: Utf8<0, 256>
+    revision: UInt64
+    evidence_sha256: Utf8<0, 128>
+    expiry_utc: Utf8<0, 128>
+    revoked: Bool
+    dependencies: Seq<Utf8<0, 256>, 0, 128>
+    dependency_snapshots: Seq<DepSnapshotPinInput, 0, 128>
+end
+
+export record SnapshotValidateOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+    entries: Seq<ClaimPinEntryInput, 0, 256>
+end
+
+pure fn ok_v() -> ValidationOutcome
+    ValidationOutcome { ok: true, reason: "", message: "" }
+end
+
+pure fn err_v(reason: Utf8<0, 64>, msg: Utf8<0, 512>) -> ValidationOutcome
+    ValidationOutcome { ok: false, reason: reason, message: msg }
+end
+
+pure fn cmp_str(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Int8
+    let la: UInt64 = a.byte_len()
+    let lb: UInt64 = b.byte_len()
+    let lim: UInt64 = if la < lb then la else lb end
+    repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= lim then
+            if la < lb then
+                break -1i8
+            end
+            if la > lb then
+                break 1i8
+            end
+            break 0i8
+        end
+        let ba: UInt8 = a.byte_at(i).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(i).unwrap_or(0u8)
+        if ba < bb then
+            break -1i8
+        end
+        if ba > bb then
+            break 1i8
+        end
+        continue(i + 1u64)
+    end
+end
+
+pure fn cmp_u64(a: UInt64, b: UInt64) -> Int8
+    if a < b then -1i8 else if a > b then 1i8 else 0i8 end end
+end
+
+pure fn cmp_target(a: TargetSpec, b: TargetSpec) -> Int8
+    cmp_str(a.id, b.id)
+end
+
+pure fn cmp_graph(a: GraphSpec, b: GraphSpec) -> Int8
+    cmp_str(a.id, b.id)
+end
+
+pure fn cmp_step(a: StepSpec, b: StepSpec) -> Int8
+    cmp_str(a.id, b.id)
+end
+
+pure fn cmp_peer(a: PeerSpec, b: PeerSpec) -> Int8
+    cmp_str(a.id, b.id)
+end
+
+pure fn cmp_depsnap(a: DepSnapshotPinInput, b: DepSnapshotPinInput) -> Int8
+    cmp_str(a.dep_id, b.dep_id)
+end
+
+pure fn cmp_pin_entry(a: ClaimPinEntryInput, b: ClaimPinEntryInput) -> Int8
+    cmp_str(a.id, b.id)
+end
+
+pure fn cmp_workflow(a: WorkflowSpec, b: WorkflowSpec) -> Int8
+    let c: Int8 = cmp_str(a.id, b.id)
+    if c != 0i8 then c else cmp_u64(a.version, b.version) end
+end
+
+pure fn cmp_maint(a: MaintenanceSpec, b: MaintenanceSpec) -> Int8
+    let c: Int8 = cmp_str(a.graph, b.graph)
+    if c != 0i8 then c else cmp_str(a.claim, b.claim) end
+end
+
+pure fn cmp_alias(a: UnresolvedAlias, b: UnresolvedAlias) -> Int8
+    let c: Int8 = cmp_str(a.kind, b.kind)
+    if c != 0i8 then c else cmp_str(a.id, b.id) end
+end
+
+pure fn is_alpha_num(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+end
+
+pure fn is_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_lower(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+pure fn is_lhex(b: UInt8) -> Bool
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+end
+
+pure fn is_ws(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+end
+
+pure fn v_id(s: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_v("invalid_id", "id length outside [1, 128]")
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_v()
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if !is_alpha_num(b) && b != 46u8 && b != 95u8 && b != 45u8 then
+                break err_v("invalid_id", "id contains invalid character")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn v_digest(s: Utf8<0, 256>) -> ValidationOutcome
+    let n: UInt64 = s.byte_len()
+    if n != 64u64 then
+        err_v("invalid_id", "digest must be 64 lowercase hex chars")
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_v()
+            end
+            if !is_lhex(s.byte_at(i).unwrap_or(0u8)) then
+                break err_v("invalid_id", "digest contains non-lowercase-hex char")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn v_topic(s: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_v("invalid_topic", "topic length outside [1, 128]")
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64, seg: UInt64 = 0u64
+            if i >= n then
+                if seg == 0u64 then
+                    break err_v("invalid_topic", "topic contains empty segment")
+                else
+                    break ok_v()
+                end
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if b == 46u8 then
+                if seg == 0u64 then
+                    break err_v("invalid_topic", "topic contains empty segment")
+                end
+                continue(i + 1u64, 0u64)
+            else
+                if seg == 0u64 then
+                    if !is_lower(b) then
+                        break err_v("invalid_topic", "topic segment must start with lowercase ASCII letter")
+                    end
+                    continue(i + 1u64, 1u64)
+                else
+                    if !is_lower(b) && !is_digit(b) && b != 95u8 && b != 45u8 then
+                        break err_v("invalid_topic", "topic contains invalid char")
+                    end
+                    continue(i + 1u64, seg + 1u64)
+                end
+            end
+        end
+    end
+end
+
+pure fn d2(s: Utf8<0, 128>, idx: UInt64) -> Int64
+    let a: UInt8 = s.byte_at(idx).unwrap_or(0u8)
+    let b: UInt8 = s.byte_at(idx + 1u64).unwrap_or(0u8)
+    if !is_digit(a) || !is_digit(b) then -1i64 else ((a - 48u8) as Int64) * 10i64 + ((b - 48u8) as Int64) end
+end
+
+pure fn v_utc(raw: Utf8<0, 128>) -> ValidationOutcome
+    let n: UInt64 = raw.byte_len()
+    if n < 20u64 || n > 30u64 then
+        err_v("invalid_timestamp", "timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+    else
+        let bad_delim: Bool = (raw.byte_at(4u64).unwrap_or(0u8) != 45u8 || raw.byte_at(7u64).unwrap_or(0u8) != 45u8 || raw.byte_at(10u64).unwrap_or(0u8) != 84u8 || raw.byte_at(13u64).unwrap_or(0u8) != 58u8 || raw.byte_at(16u64).unwrap_or(0u8) != 58u8 || raw.byte_at(n - 1u64).unwrap_or(0u8) != 90u8)
+        if bad_delim then
+            err_v("invalid_timestamp", "timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+        else
+            let yhi: Int64 = d2(raw, 0u64)
+            let ylo: Int64 = d2(raw, 2u64)
+            let mo: Int64 = d2(raw, 5u64)
+            let dy: Int64 = d2(raw, 8u64)
+            let hr: Int64 = d2(raw, 11u64)
+            let mn: Int64 = d2(raw, 14u64)
+            let sc: Int64 = d2(raw, 17u64)
+            let yr: Int64 = if yhi < 0i64 || ylo < 0i64 then -1i64 else yhi * 100i64 + ylo end
+            let leap: Bool = yr >= 0i64 && ((yr % 4i64 == 0i64 && yr % 100i64 != 0i64) || yr % 400i64 == 0i64)
+            let dim: Int64 = if mo == 2i64 then (if leap then 29i64 else 28i64 end) else (if mo == 4i64 || mo == 6i64 || mo == 9i64 || mo == 11i64 then 30i64 else 31i64 end) end
+            let bad_cal: Bool = (yr < 0i64 || mo < 1i64 || mo > 12i64 || dy < 1i64 || dy > dim || hr < 0i64 || hr > 23i64 || mn < 0i64 || mn > 59i64 || sc < 0i64 || sc > 59i64)
+            if bad_cal then
+                err_v("invalid_timestamp", "invalid UTC RFC 3339 calendar/time component")
+            else
+                if n == 20u64 then
+                    ok_v()
+                else
+                    if raw.byte_at(19u64).unwrap_or(0u8) != 46u8 then
+                        err_v("invalid_timestamp", "timestamp fractional seconds invalid")
+                    else
+                        let flen: UInt64 = n - 21u64
+                        if flen == 0u64 || flen > 9u64 then
+                            err_v("invalid_timestamp", "timestamp fractional seconds must have 1..9 digits")
+                        else
+                            repeat max_iters 10 with k: UInt64 = 0u64
+                                if k >= flen then
+                                    break ok_v()
+                                end
+                                if !is_digit(raw.byte_at(20u64 + k).unwrap_or(0u8)) then
+                                    break err_v("invalid_timestamp", "timestamp contains non-digit fractional second")
+                                end
+                                continue(k + 1u64)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn cron_scan_step(b: UInt8, f: UInt64, in_w: Bool, star: Bool, dom_s: Bool, dow_s: Bool) -> (UInt64, Bool, Bool, Bool, Bool)
+    if is_ws(b) then
+        if in_w then
+            (f + 1u64, false, true, if f == 2u64 then star else dom_s end, if f == 4u64 then star else dow_s end)
+        else
+            (f, false, true, dom_s, dow_s)
+        end
+    else
+        if !in_w then
+            (f, true, b == 42u8, dom_s, dow_s)
+        else
+            (f, true, false, dom_s, dow_s)
+        end
+    end
+end
+
+pure fn v_cron(expr: Utf8<0, 256>) -> ValidationOutcome
+    let n: UInt64 = expr.byte_len()
+    if n == 0u64 then
+        err_v("invalid_cron", "cron must have exactly 5 fields")
+    else
+        let scan: (UInt64, Bool, Bool, Bool) = repeat max_iters 257 with i: UInt64 = 0u64, f: UInt64 = 0u64, in_w: Bool = false, star: Bool = true, dom_s: Bool = false, dow_s: Bool = false
+            if i >= n then
+                let ff: UInt64 = if in_w then f + 1u64 else f end
+                let fd: Bool = if in_w && f == 2u64 then star else dom_s end
+                let fw: Bool = if in_w && f == 4u64 then star else dow_s end
+                break (ff, fd, fw, false)
+            end
+            let b: UInt8 = expr.byte_at(i).unwrap_or(0u8)
+            let nx: (UInt64, Bool, Bool, Bool, Bool) = cron_scan_step(b, f, in_w, star, dom_s, dow_s)
+            continue(i + 1u64, nx.0, nx.1, nx.2, nx.3, nx.4)
+        end
+        if scan.0 != 5u64 then
+            err_v("invalid_cron", "cron must have exactly 5 fields")
+        else
+            if !scan.1 && !scan.2 then
+                err_v("invalid_cron", "cron cannot constrain both day-of-month and weekday")
+            else
+                ok_v()
+            end
+        end
+    end
+end
+
+export pure fn detect_dag_cycle(nodes: Seq<DagNodeInput, 0, 256>) -> ValidationOutcome
+    let n: UInt64 = nodes.len()
+    if n == 0u64 then
+        ok_v()
+    else
+        let node_set_init: Set<Utf8<0, 256>, 256> = set_new<Utf8<0, 256>, 256>()
+        let node_set: Set<Utf8<0, 256>, 256> = fold nodes init node_set_init max_steps 256 |acc, nd|
+            let res: Result<Set<Utf8<0, 256>, 256>, Unit> = acc.add(nd.id)
+            match res
+                Ok(nxt) -> fold_continue(nxt)
+                Err(_) -> fold_continue(acc)
+            end
+        end
+        let vis0: Set<Utf8<0, 256>, 256> = set_new<Utf8<0, 256>, 256>()
+        repeat max_iters 257 with round: UInt64 = 0u64, vis: Set<Utf8<0, 256>, 256> = vis0
+            if vis.len() >= node_set.len() then
+                break ok_v()
+            end
+            if round >= n then
+                break err_v("cycle_detected", "dependency cycle detected in DAG")
+            end
+            let step: (Set<Utf8<0, 256>, 256>, Bool) = fold nodes init (vis, false) max_steps 256 |st, nd|
+                let cur_vis: Set<Utf8<0, 256>, 256> = st.0
+                if cur_vis.has(nd.id) then
+                    fold_continue(st)
+                else
+                    let all_ready: Bool = fold nd.deps init true max_steps 128 |ok_acc, dep|
+                        if !ok_acc then
+                            fold_break(false)
+                        else
+                            if node_set.has(dep) && !cur_vis.has(dep) then
+                                fold_break(false)
+                            else
+                                fold_continue(true)
+                            end
+                        end
+                    end
+                    if all_ready then
+                        let add_r: Result<Set<Utf8<0, 256>, 256>, Unit> = cur_vis.add(nd.id)
+                        let nxt_vis: Set<Utf8<0, 256>, 256> = match add_r
+                            Ok(s) -> s
+                            Err(_) -> cur_vis
+                        end
+                        fold_continue((nxt_vis, true))
+                    else
+                        fold_continue(st)
+                    end
+                end
+            end
+            if !step.1 then
+                break err_v("cycle_detected", "dependency cycle detected in DAG")
+            end
+            continue(round + 1u64, step.0)
+        end
+    end
+end
+
+export pure fn validate_event_envelope(ev: EventInput) -> ValidationOutcome
+    if !str_eq(ev.schema, "eventum.event/v1") then
+        err_v("unsupported_schema", "unsupported event schema, want eventum.event/v1")
+    else
+        let r_ns: ValidationOutcome = v_id(ev.namespace)
+        let r_src: ValidationOutcome = v_id(ev.source)
+        let r_id: ValidationOutcome = v_id(ev.id)
+        let r_top: ValidationOutcome = v_topic(ev.ev_type)
+        let r_sub: ValidationOutcome = if ev.subject.byte_len() > 0u64 then v_id(ev.subject) else ok_v() end
+        let r_cor: ValidationOutcome = if ev.correlation.byte_len() > 0u64 then v_id(ev.correlation) else ok_v() end
+        let r_utc: ValidationOutcome = v_utc(ev.occurred_at)
+        if !r_ns.ok then
+            r_ns
+        else
+            if !r_src.ok then
+                r_src
+            else
+                if !r_id.ok then
+                    r_id
+                else
+                    if !r_top.ok then
+                        r_top
+                    else
+                        if !r_sub.ok then
+                            r_sub
+                        else
+                            if !r_cor.ok then
+                                r_cor
+                            else
+                                r_utc
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn norm_err(r: Utf8<0, 64>, msg: Utf8<0, 512>, lim: LimitsSpec) -> NormalizeRegistryOutcome
+    NormalizeRegistryOutcome {
+        ok: false,
+        reason: r,
+        message: msg,
+        schema: "",
+        namespace: "",
+        limits: lim,
+        targets: [; cap 256],
+        graphs: [; cap 64],
+        workflows: [; cap 128],
+        maintenance: [; cap 128],
+        peers: [; cap 64],
+        unresolved_aliases: [; cap 512]
+    }
+end
+
+pure fn append_alias(xs: Seq<UnresolvedAlias, 0, 512>, a: UnresolvedAlias) -> Seq<UnresolvedAlias, 0, 512>
+    let r: Result<Seq<UnresolvedAlias, 0, 512>, Unit> = xs.append(a)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn validate_id_list_sorted_unique(xs: Seq<Utf8<0, 256>, 0, 128>, allow_dup: Bool, dup_msg: Utf8<0, 512>) -> (ValidationOutcome, Seq<Utf8<0, 256>, 0, 128>)
+    let s0: Set<Utf8<0, 256>, 128> = set_new<Utf8<0, 256>, 128>()
+    let res: (ValidationOutcome, Set<Utf8<0, 256>, 128>) = fold xs init (ok_v(), s0) max_steps 128 |acc, item|
+        if !acc.0.ok then
+            fold_break(acc)
+        else
+            let vi: ValidationOutcome = v_id(item)
+            if !vi.ok then
+                fold_break((vi, acc.1))
+            else
+                if acc.1.has(item) && !allow_dup then
+                    fold_break((err_v("duplicate_key", dup_msg), acc.1))
+                else
+                    let ar: Result<Set<Utf8<0, 256>, 128>, Unit> = acc.1.add(item)
+                    let ns: Set<Utf8<0, 256>, 128> = match ar
+                        Ok(v) -> v
+                        Err(_) -> acc.1
+                    end
+                    fold_continue((ok_v(), ns))
+                end
+            end
+        end
+    end
+    if !res.0.ok then
+        (res.0, xs)
+    else
+        let out_xs: Seq<Utf8<0, 256>, 0, 128> = if allow_dup then xs.distinct() else xs end
+        (ok_v(), out_xs.sort(cmp_str))
+    end
+end
+
+pure fn validate_target_one(t: TargetSpec, t_map: Map<Utf8<0, 256>, TargetSpec, 256>) -> (ValidationOutcome, TargetSpec)
+    let v1: ValidationOutcome = v_id(t.id)
+    let v2: ValidationOutcome = v_id(t.pipeline)
+    let v_adp: ValidationOutcome = if t.adapter.byte_len() > 0u64 then v_id(t.adapter) else ok_v() end
+    let v_dig: ValidationOutcome = if t.content_digest.byte_len() > 0u64 then v_digest(t.content_digest) else ok_v() end
+    let eff_m: Utf8<0, 64> = if str_eq(t.effect_mode, "") then "repeatable" else t.effect_mode end
+    let v_rp: ValidationOutcome = if t.remote_peer.byte_len() > 0u64 then v_id(t.remote_peer) else ok_v() end
+    let nt: TargetSpec = TargetSpec { ..t, effect_mode: eff_m }
+    if !v1.ok then
+        (v1, t)
+    else
+        if !v2.ok then
+            (v2, t)
+        else
+            if !str_eq(t.verify, "accepted") && !str_eq(t.verify, "completed") then
+                (err_v("invalid_registry", "target has invalid verify level"), t)
+            else
+                if !v_adp.ok then
+                    (v_adp, t)
+                else
+                    if !v_dig.ok then
+                        (v_dig, t)
+                    else
+                        if !str_eq(eff_m, "read_only") && !str_eq(eff_m, "repeatable") && !str_eq(eff_m, "irreversible") then
+                            (err_v("invalid_registry", "target has invalid effect_mode"), t)
+                        else
+                            if !v_rp.ok then
+                                (v_rp, t)
+                            else
+                                if t_map.has(t.id) then
+                                    (err_v("duplicate_key", "duplicate target id"), t)
+                                else
+                                    (ok_v(), nt)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_graph_one(g: GraphSpec, g_set: Set<Utf8<0, 256>, 64>, a_set: Set<Utf8<0, 256>, 64>) -> (ValidationOutcome, GraphSpec)
+    let v1: ValidationOutcome = v_id(g.id)
+    let v2: ValidationOutcome = v_id(g.storage_alias)
+    let v_ei: ValidationOutcome = if g.expected_identity.byte_len() > 0u64 then v_id(g.expected_identity) else ok_v() end
+    let sw_s: Int64 = if g.sweep_interval_s == 0i64 then 300i64 else g.sweep_interval_s end
+    let w_res: (ValidationOutcome, Seq<Utf8<0, 256>, 0, 128>) = if g.has_allowed_writers then
+        validate_id_list_sorted_unique(g.allowed_writers, true, "duplicate writer")
+    else
+        (ok_v(), g.allowed_writers)
+    end
+    let ng: GraphSpec = GraphSpec { ..g, sweep_interval_s: sw_s, allowed_writers: w_res.1 }
+    if !v1.ok then
+        (v1, g)
+    else
+        if g.epoch == 0u64 then
+            (err_v("invalid_registry", "graph epoch must be >= 1"), g)
+        else
+            if !v2.ok then
+                (v2, g)
+            else
+                if !v_ei.ok then
+                    (v_ei, g)
+                else
+                    if a_set.has(g.storage_alias) then
+                        (err_v("duplicate_key", "duplicate storage_alias across graphs"), g)
+                    else
+                        if g.sweep_interval_s < 0i64 then
+                            (err_v("invalid_duration", "graph sweep_interval_s must be positive"), g)
+                        else
+                            if !w_res.0.ok then
+                                (w_res.0, g)
+                            else
+                                if g_set.has(g.id) then
+                                    (err_v("duplicate_key", "duplicate graph id"), g)
+                                else
+                                    (ok_v(), ng)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_step_guard(has_g: Bool, g: GuardSpec, g_set: Set<Utf8<0, 256>, 64>) -> (ValidationOutcome, GuardSpec)
+    if !has_g then
+        (ok_v(), g)
+    else
+        let cl_res: (ValidationOutcome, Seq<Utf8<0, 256>, 0, 128>) = validate_id_list_sorted_unique(g.claims, false, "workflow step duplicate guard claim")
+        let ng: GuardSpec = GuardSpec { ..g, claims: cl_res.1 }
+        if !g_set.has(g.graph) then
+            (err_v("missing_reference", "workflow step guard references unknown graph"), g)
+        else
+            if g.claims.len() == 0u64 then
+                (err_v("invalid_registry", "workflow step guard requires at least one claim"), g)
+            else
+                if !cl_res.0.ok then
+                    (cl_res.0, g)
+                else
+                    if !str_eq(g.on_stale, "revalidate_and_resume") && !str_eq(g.on_stale, "block") then
+                        (err_v("invalid_registry", "workflow step invalid on_stale"), g)
+                    else
+                        if g.wait_deadline_s < 0i64 then
+                            (err_v("invalid_duration", "workflow step wait_deadline_s must be positive"), g)
+                        else
+                            (ok_v(), ng)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_step_one(st: StepSpec, seen_ids: Set<Utf8<0, 256>, 128>, t_map: Map<Utf8<0, 256>, TargetSpec, 256>, g_set: Set<Utf8<0, 256>, 64>) -> (ValidationOutcome, StepSpec)
+    let vs_id: ValidationOutcome = v_id(st.id)
+    let inp_res: (ValidationOutcome, Seq<Utf8<0, 256>, 0, 128>) = validate_id_list_sorted_unique(st.input, false, "workflow step duplicate input")
+    let sorted_after: Seq<Utf8<0, 256>, 0, 128> = st.after.sort(cmp_str)
+    let att: Int64 = if st.attempts == 0i64 then 1i64 else st.attempts end
+    let rd_v: ValidationOutcome = fold st.retry_delays_s init ok_v() max_steps 64 |da, d|
+        if !da.ok then
+            fold_break(da)
+        else
+            if d <= 0i64 then
+                fold_break(err_v("invalid_duration", "workflow step retry delay must be positive"))
+            else
+                fold_continue(ok_v())
+            end
+        end
+    end
+    let gd_res: (ValidationOutcome, GuardSpec) = validate_step_guard(st.has_requires_fresh, st.requires_fresh, g_set)
+    let nst: StepSpec = StepSpec { ..st, input: inp_res.1, after: sorted_after, attempts: att, requires_fresh: gd_res.1 }
+    if !vs_id.ok then
+        (vs_id, st)
+    else
+        if seen_ids.has(st.id) then
+            (err_v("duplicate_key", "workflow duplicate step id"), st)
+        else
+            if !t_map.has(st.target) then
+                (err_v("missing_reference", "workflow step references unknown target"), st)
+            else
+                if !st.has_input then
+                    (err_v("invalid_registry", "workflow step input list is required"), st)
+                else
+                    if !inp_res.0.ok then
+                        (inp_res.0, st)
+                    else
+                        if !st.has_after then
+                            (err_v("invalid_registry", "workflow step after list is required"), st)
+                        else
+                            if st.attempts < 0i64 then
+                                (err_v("invalid_registry", "workflow step attempts must be >= 1"), st)
+                            else
+                                if st.deadline_s < 0i64 then
+                                    (err_v("invalid_duration", "workflow step deadline_s must be positive"), st)
+                                else
+                                    if !rd_v.ok then
+                                        (rd_v, st)
+                                    else
+                                        if !gd_res.0.ok then
+                                            (gd_res.0, st)
+                                        else
+                                            (ok_v(), nst)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_schedule_spec(has_s: Bool, sch: ScheduleSpec) -> (ValidationOutcome, ScheduleSpec)
+    if !has_s then
+        (ok_v(), sch)
+    else
+        let has_cron: Bool = sch.cron.byte_len() > 0u64
+        let has_at: Bool = sch.at.byte_len() > 0u64
+        if !str_eq(sch.zone, "UTC") then
+            (err_v("invalid_cron", "workflow schedule zone must be UTC"), sch)
+        else
+            if has_cron == has_at then
+                (err_v("invalid_cron", "workflow schedule must set exactly one of 'cron' or 'at'"), sch)
+            else
+                if has_at then
+                    if sch.misfire.byte_len() > 0u64 || sch.catch_up_limit != 0i64 then
+                        (err_v("invalid_cron", "workflow one-shot 'at' schedule must not set misfire or catch_up_limit"), sch)
+                    else
+                        (v_utc(sch.at), sch)
+                    end
+                else
+                    let mp: Utf8<0, 64> = sch.misfire
+                    if !str_eq(mp, "skip") && !str_eq(mp, "coalesce") && !str_eq(mp, "catch_up") then
+                        (err_v("invalid_cron", "workflow has invalid misfire policy"), sch)
+                    else
+                        if str_eq(mp, "catch_up") then
+                            let cu: Int64 = if sch.catch_up_limit == 0i64 then 100i64 else sch.catch_up_limit end
+                            if cu < 1i64 || cu > 100i64 then
+                                (err_v("invalid_cron", "workflow catch_up_limit must be in [1, 100]"), sch)
+                            else
+                                (v_cron(sch.cron), ScheduleSpec { ..sch, catch_up_limit: cu })
+                            end
+                        else
+                            if sch.catch_up_limit != 0i64 then
+                                (err_v("invalid_cron", "workflow catch_up_limit is only valid for misfire=catch_up"), sch)
+                            else
+                                (v_cron(sch.cron), sch)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_wf_after_dag(steps: Seq<StepSpec, 0, 128>, step_ids: Set<Utf8<0, 256>, 128>) -> ValidationOutcome
+    let edge_acc: (ValidationOutcome, Seq<DagNodeInput, 0, 256>) = fold steps init (ok_v(), [; cap 256]) max_steps 128 |eacc, st|
+        if !eacc.0.ok then
+            fold_break(eacc)
+        else
+            let seen_a0: Set<Utf8<0, 256>, 128> = set_new<Utf8<0, 256>, 128>()
+            let aft_v: (ValidationOutcome, Set<Utf8<0, 256>, 128>) = fold st.after init (ok_v(), seen_a0) max_steps 128 |aa, a|
+                if !aa.0.ok then
+                    fold_break(aa)
+                else
+                    if str_eq(a, st.id) then
+                        fold_break((err_v("cycle_detected", "workflow step cannot depend on itself"), aa.1))
+                    else
+                        if aa.1.has(a) then
+                            fold_break((err_v("duplicate_key", "workflow step duplicate after"), aa.1))
+                        else
+                            if !step_ids.has(a) then
+                                fold_break((err_v("missing_reference", "workflow step references unknown after step"), aa.1))
+                            else
+                                let r_ns: Result<Set<Utf8<0, 256>, 128>, Unit> = aa.1.add(a)
+                                let ns: Set<Utf8<0, 256>, 128> = match r_ns
+                                    Ok(s) -> s
+                                    Err(_) -> aa.1
+                                end
+                                fold_continue((ok_v(), ns))
+                            end
+                        end
+                    end
+                end
+            end
+            if !aft_v.0.ok then
+                fold_break((aft_v.0, eacc.1))
+            else
+                let dn: DagNodeInput = DagNodeInput { id: st.id, deps: st.after }
+                let r_nd: Result<Seq<DagNodeInput, 0, 256>, Unit> = eacc.1.append(dn)
+                let ndns: Seq<DagNodeInput, 0, 256> = match r_nd
+                    Ok(s) -> s
+                    Err(_) -> eacc.1
+                end
+                fold_continue((ok_v(), ndns))
+            end
+        end
+    end
+    if !edge_acc.0.ok then
+        edge_acc.0
+    else
+        detect_dag_cycle(edge_acc.1)
+    end
+end
+
+pure fn validate_wf_one(wf: WorkflowSpec, prev_wfs: Seq<WorkflowSpec, 0, 128>, max_steps: Int64, t_map: Map<Utf8<0, 256>, TargetSpec, 256>, g_set: Set<Utf8<0, 256>, 64>) -> (ValidationOutcome, WorkflowSpec)
+    let v1: ValidationOutcome = v_id(wf.id)
+    let dup_wf: Bool = fold prev_wfs init false max_steps 128 |d_acc, p|
+        if d_acc || (str_eq(p.id, wf.id) && p.version == wf.version) then
+            fold_break(true)
+        else
+            fold_continue(false)
+        end
+    end
+    let on_v: ValidationOutcome = if wf.has_on then
+        let vs: ValidationOutcome = v_id(wf.on.source)
+        let vt: ValidationOutcome = v_topic(wf.on.ev_type)
+        let vm_all: ValidationOutcome = fold wf.on.match_keys init ok_v() max_steps 64 |ma, mk|
+            if !ma.ok then
+                fold_break(ma)
+            else
+                let vm: ValidationOutcome = v_id(mk)
+                if !vm.ok then fold_break(vm) else fold_continue(ok_v()) end
+            end
+        end
+        if !vs.ok then vs else if !vt.ok then vt else vm_all end end
+    else
+        ok_v()
+    end
+    let sch_res: (ValidationOutcome, ScheduleSpec) = validate_schedule_spec(wf.has_schedule, wf.schedule)
+    let st_n: Int64 = (wf.steps.len() as Int64)
+    let st_acc: (ValidationOutcome, Set<Utf8<0, 256>, 128>, Seq<StepSpec, 0, 128>) = fold wf.steps init (ok_v(), set_new<Utf8<0, 256>, 128>(), [; cap 128]) max_steps 128 |sacc, st|
+        if !sacc.0.ok then
+            fold_break(sacc)
+        else
+            let sr: (ValidationOutcome, StepSpec) = validate_step_one(st, sacc.1, t_map, g_set)
+            if !sr.0.ok then
+                fold_break((sr.0, sacc.1, sacc.2))
+            else
+                let r_nset: Result<Set<Utf8<0, 256>, 128>, Unit> = sacc.1.add(st.id)
+                let nset: Set<Utf8<0, 256>, 128> = match r_nset
+                    Ok(s) -> s
+                    Err(_) -> sacc.1
+                end
+                let r_nsts: Result<Seq<StepSpec, 0, 128>, Unit> = sacc.2.append(sr.1)
+                let nsts: Seq<StepSpec, 0, 128> = match r_nsts
+                    Ok(s) -> s
+                    Err(_) -> sacc.2
+                end
+                fold_continue((ok_v(), nset, nsts))
+            end
+        end
+    end
+    let dag_v: ValidationOutcome = if st_acc.0.ok then validate_wf_after_dag(st_acc.2, st_acc.1) else st_acc.0 end
+    let emits_v: ValidationOutcome = if wf.has_emits then
+        fold wf.emits init ok_v() max_steps 128 |ea, tp|
+            if !ea.ok then
+                fold_break(ea)
+            else
+                let vt: ValidationOutcome = v_topic(tp)
+                if !vt.ok then fold_break(vt) else fold_continue(ok_v()) end
+            end
+        end
+    else
+        ok_v()
+    end
+    let nwf: WorkflowSpec = WorkflowSpec {
+        ..wf,
+        schedule: sch_res.1,
+        steps: st_acc.2.sort(cmp_step),
+        emits: if wf.has_emits then wf.emits.sort(cmp_str) else wf.emits end
+    }
+    if !v1.ok then
+        (v1, wf)
+    else
+        if wf.version == 0u64 then
+            (err_v("invalid_registry", "workflow version must be >= 1"), wf)
+        else
+            if dup_wf then
+                (err_v("duplicate_key", "duplicate workflow version"), wf)
+            else
+                if wf.deadline_s <= 0i64 then
+                    (err_v("invalid_duration", "workflow deadline_s must be positive"), wf)
+                else
+                    if wf.has_on == wf.has_schedule then
+                        (err_v("invalid_registry", "workflow must declare exactly one of 'on' or 'schedule'"), wf)
+                    else
+                        if !on_v.ok then
+                            (on_v, wf)
+                        else
+                            if !sch_res.0.ok then
+                                (sch_res.0, wf)
+                            else
+                                if st_n == 0i64 || st_n > max_steps then
+                                    (err_v("invalid_registry", "workflow steps count invalid"), wf)
+                                else
+                                    if !st_acc.0.ok then
+                                        (st_acc.0, wf)
+                                    else
+                                        if !dag_v.ok then
+                                            (dag_v, wf)
+                                        else
+                                            if !emits_v.ok then
+                                                (emits_v, wf)
+                                            else
+                                                (ok_v(), nwf)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_maint_one(m: MaintenanceSpec, prev_ms: Seq<MaintenanceSpec, 0, 128>, g_set: Set<Utf8<0, 256>, 64>, t_map: Map<Utf8<0, 256>, TargetSpec, 256>) -> (ValidationOutcome, MaintenanceSpec)
+    let vc: ValidationOutcome = v_id(m.claim)
+    let vn: ValidationOutcome = v_id(m.node)
+    let mv: Utf8<0, 64> = if str_eq(m.verify, "") then "accepted" else m.verify end
+    let conc: Int64 = if m.concurrency == 0i64 then 1i64 else m.concurrency end
+    let rd_v: ValidationOutcome = fold m.retry_delays_s init ok_v() max_steps 64 |da, d|
+        if !da.ok then
+            fold_break(da)
+        else
+            if d <= 0i64 then fold_break(err_v("invalid_duration", "maintenance retry delay must be positive")) else fold_continue(ok_v()) end
+        end
+    end
+    let dup_m: Bool = fold prev_ms init false max_steps 128 |dm, pm|
+        if dm || (str_eq(pm.graph, m.graph) && str_eq(pm.claim, m.claim)) then fold_break(true) else fold_continue(false) end
+    end
+    let nm: MaintenanceSpec = MaintenanceSpec { ..m, verify: mv, concurrency: conc }
+    if !g_set.has(m.graph) then
+        (err_v("missing_reference", "maintenance references unknown graph"), m)
+    else
+        if !vc.ok then
+            (vc, m)
+        else
+            match t_map.get(m.target)
+                None -> (err_v("missing_reference", "maintenance references unknown target"), m)
+                Some(t_spec) -> if !str_eq(t_spec.verify, "accepted") then
+                    (err_v("verify_level_insufficient", "maintenance target must require verify=accepted"), m)
+                else
+                    if !vn.ok then
+                        (vn, m)
+                    else
+                        if m.ttl_s <= 0i64 || m.deadline_s <= 0i64 then
+                            (err_v("invalid_duration", "maintenance requires positive ttl_s and deadline_s"), m)
+                        else
+                            if m.attempts < 1i64 then
+                                (err_v("invalid_registry", "maintenance requires attempts >= 1"), m)
+                            else
+                                if !str_eq(mv, "accepted") then
+                                    (err_v("verify_level_insufficient", "maintenance verify must be accepted"), m)
+                                else
+                                    if m.concurrency < 0i64 then
+                                        (err_v("invalid_registry", "maintenance concurrency must be >= 1"), m)
+                                    else
+                                        if !rd_v.ok then
+                                            (rd_v, m)
+                                        else
+                                            if dup_m then
+                                                (err_v("duplicate_key", "duplicate maintenance binding"), m)
+                                            else
+                                                (ok_v(), nm)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_peer_one(p: PeerSpec, seen_peers: Set<Utf8<0, 256>, 64>, t_map: Map<Utf8<0, 256>, TargetSpec, 256>) -> (ValidationOutcome, PeerSpec)
+    let vp1: ValidationOutcome = v_id(p.id)
+    let vp2: ValidationOutcome = v_id(p.audience)
+    let et_v: ValidationOutcome = fold p.export_topics init ok_v() max_steps 128 |ea, tp|
+        if !ea.ok then
+            fold_break(ea)
+        else
+            let vt: ValidationOutcome = v_topic(tp)
+            if !vt.ok then fold_break(vt) else fold_continue(ok_v()) end
+        end
+    end
+    let at_v: ValidationOutcome = if p.has_allowed_targets then
+        fold p.allowed_targets init ok_v() max_steps 128 |ta, tid|
+            if !ta.ok then
+                fold_break(ta)
+            else
+                if !t_map.has(tid) then fold_break(err_v("missing_reference", "peer references unknown target")) else fold_continue(ok_v()) end
+            end
+        end
+    else
+        ok_v()
+    end
+    let mh: Int64 = if p.max_hops == 0i64 then 16i64 else p.max_hops end
+    let np: PeerSpec = PeerSpec {
+        ..p,
+        export_topics: p.export_topics.sort(cmp_str),
+        allowed_targets: if p.has_allowed_targets then p.allowed_targets.sort(cmp_str) else p.allowed_targets end,
+        max_hops: mh
+    }
+    if !vp1.ok then
+        (vp1, p)
+    else
+        if !vp2.ok then
+            (vp2, p)
+        else
+            if !p.has_export_topics then
+                (err_v("invalid_registry", "peer export_topics list is required"), p)
+            else
+                if seen_peers.has(p.id) then
+                    (err_v("duplicate_key", "duplicate peer id"), p)
+                else
+                    if !et_v.ok then
+                        (et_v, p)
+                    else
+                        if !at_v.ok then
+                            (at_v, p)
+                        else
+                            if mh < 1i64 || mh > 16i64 then
+                                (err_v("invalid_registry", "peer max_hops out of [1, 16]"), p)
+                            else
+                                (ok_v(), np)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn normalize_registry(inp: RegistryInput) -> NormalizeRegistryOutcome
+    let def_lim: LimitsSpec = LimitsSpec {
+        active: 4i64,
+        daily_starts: 100i64,
+        root_starts: 256i64,
+        depth: 16i64,
+        max_steps: 32i64,
+        max_pending_deliveries: 10000i64,
+        max_journal_bytes: 67108864i64
+    }
+    let lim: LimitsSpec = if !inp.has_limits then
+        def_lim
+    else
+        LimitsSpec {
+            active: if inp.limits.active != 0i64 then inp.limits.active else def_lim.active end,
+            daily_starts: if inp.limits.daily_starts != 0i64 then inp.limits.daily_starts else def_lim.daily_starts end,
+            root_starts: if inp.limits.root_starts != 0i64 then inp.limits.root_starts else def_lim.root_starts end,
+            depth: if inp.limits.depth != 0i64 then inp.limits.depth else def_lim.depth end,
+            max_steps: if inp.limits.max_steps != 0i64 then inp.limits.max_steps else def_lim.max_steps end,
+            max_pending_deliveries: if inp.limits.max_pending_deliveries != 0i64 then inp.limits.max_pending_deliveries else def_lim.max_pending_deliveries end,
+            max_journal_bytes: if inp.limits.max_journal_bytes != 0i64 then inp.limits.max_journal_bytes else def_lim.max_journal_bytes end
+        }
+    end
+    let bad_lim: Bool = (lim.active < 1i64 || lim.daily_starts < 1i64 || lim.root_starts < 1i64 || lim.depth < 1i64 || lim.max_steps < 1i64 || lim.max_pending_deliveries < 1i64 || lim.max_journal_bytes < 65536i64)
+    let r_ns: ValidationOutcome = v_id(inp.namespace)
+    if !str_eq(inp.schema, "eventum.registry/v1") then
+        norm_err("unsupported_schema", "unsupported registry schema, want eventum.registry/v1", lim)
+    else
+        if !r_ns.ok then
+            norm_err(r_ns.reason, r_ns.message, lim)
+        else
+            if bad_lim then
+                norm_err("invalid_registry", "registry limits must be positive integers", lim)
+            else
+                if !inp.has_targets then
+                    norm_err("invalid_registry", "registry targets list is required", lim)
+                else
+                    let t_acc: (ValidationOutcome, Map<Utf8<0, 256>, TargetSpec, 256>, Seq<TargetSpec, 0, 256>, Seq<UnresolvedAlias, 0, 512>) = fold inp.targets init (ok_v(), map_new<Utf8<0, 256>, TargetSpec, 256>(), [; cap 256], [; cap 512]) max_steps 256 |acc, t|
+                        if !acc.0.ok then
+                            fold_break(acc)
+                        else
+                            let tr: (ValidationOutcome, TargetSpec) = validate_target_one(t, acc.1)
+                            if !tr.0.ok then
+                                fold_break((tr.0, acc.1, acc.2, acc.3))
+                            else
+                                let r_nm: Result<Map<Utf8<0, 256>, TargetSpec, 256>, Unit> = acc.1.put(tr.1.id, tr.1)
+                                let nm: Map<Utf8<0, 256>, TargetSpec, 256> = match r_nm
+                                    Ok(m) -> m
+                                    Err(_) -> acc.1
+                                end
+                                let r_ns: Result<Seq<TargetSpec, 0, 256>, Unit> = acc.2.append(tr.1)
+                                let ns: Seq<TargetSpec, 0, 256> = match r_ns
+                                    Ok(s) -> s
+                                    Err(_) -> acc.2
+                                end
+                                let na: Seq<UnresolvedAlias, 0, 512> = if tr.1.content_digest.byte_len() == 0u64 then
+                                    append_alias(acc.3, UnresolvedAlias { kind: "pipeline", id: tr.1.id, alias: tr.1.pipeline })
+                                else
+                                    acc.3
+                                end
+                                fold_continue((ok_v(), nm, ns, na))
+                            end
+                        end
+                    end
+                    if !t_acc.0.ok then
+                        norm_err(t_acc.0.reason, t_acc.0.message, lim)
+                    else
+                        let g_acc: (ValidationOutcome, Set<Utf8<0, 256>, 64>, Set<Utf8<0, 256>, 64>, Seq<GraphSpec, 0, 64>, Seq<UnresolvedAlias, 0, 512>) = fold inp.graphs init (ok_v(), set_new<Utf8<0, 256>, 64>(), set_new<Utf8<0, 256>, 64>(), [; cap 64], t_acc.3) max_steps 64 |acc, g|
+                            if !acc.0.ok then
+                                fold_break(acc)
+                            else
+                                let gr: (ValidationOutcome, GraphSpec) = validate_graph_one(g, acc.1, acc.2)
+                                if !gr.0.ok then
+                                    fold_break((gr.0, acc.1, acc.2, acc.3, acc.4))
+                                else
+                                    let r_ng: Result<Set<Utf8<0, 256>, 64>, Unit> = acc.1.add(gr.1.id)
+                                    let n_gset: Set<Utf8<0, 256>, 64> = match r_ng
+                                        Ok(s) -> s
+                                        Err(_) -> acc.1
+                                    end
+                                    let r_na: Result<Set<Utf8<0, 256>, 64>, Unit> = acc.2.add(gr.1.storage_alias)
+                                    let n_aset: Set<Utf8<0, 256>, 64> = match r_na
+                                        Ok(s) -> s
+                                        Err(_) -> acc.2
+                                    end
+                                    let r_ngs: Result<Seq<GraphSpec, 0, 64>, Unit> = acc.3.append(gr.1)
+                                    let n_gs: Seq<GraphSpec, 0, 64> = match r_ngs
+                                        Ok(s) -> s
+                                        Err(_) -> acc.3
+                                    end
+                                    let n_ua: Seq<UnresolvedAlias, 0, 512> = append_alias(acc.4, UnresolvedAlias { kind: "storage_alias", id: gr.1.id, alias: gr.1.storage_alias })
+                                    fold_continue((ok_v(), n_gset, n_aset, n_gs, n_ua))
+                                end
+                            end
+                        end
+                        if !g_acc.0.ok then
+                            norm_err(g_acc.0.reason, g_acc.0.message, lim)
+                        else
+                            let wf_acc: (ValidationOutcome, Seq<WorkflowSpec, 0, 128>) = fold inp.workflows init (ok_v(), [; cap 128]) max_steps 128 |wacc, wf|
+                                if !wacc.0.ok then
+                                    fold_break(wacc)
+                                else
+                                    let wr: (ValidationOutcome, WorkflowSpec) = validate_wf_one(wf, wacc.1, lim.max_steps, t_acc.1, g_acc.1)
+                                    if !wr.0.ok then
+                                        fold_break((wr.0, wacc.1))
+                                    else
+                                        let r_nwfs: Result<Seq<WorkflowSpec, 0, 128>, Unit> = wacc.1.append(wr.1)
+                                        let nwfs: Seq<WorkflowSpec, 0, 128> = match r_nwfs
+                                            Ok(s) -> s
+                                            Err(_) -> wacc.1
+                                        end
+                                        fold_continue((ok_v(), nwfs))
+                                    end
+                                end
+                            end
+                            if !wf_acc.0.ok then
+                                norm_err(wf_acc.0.reason, wf_acc.0.message, lim)
+                            else
+                                let m_acc: (ValidationOutcome, Seq<MaintenanceSpec, 0, 128>) = fold inp.maintenance init (ok_v(), [; cap 128]) max_steps 128 |macc, m|
+                                    if !macc.0.ok then
+                                        fold_break(macc)
+                                    else
+                                        let mr: (ValidationOutcome, MaintenanceSpec) = validate_maint_one(m, macc.1, g_acc.1, t_acc.1)
+                                        if !mr.0.ok then
+                                            fold_break((mr.0, macc.1))
+                                        else
+                                            let r_nms: Result<Seq<MaintenanceSpec, 0, 128>, Unit> = macc.1.append(mr.1)
+                                            let nms: Seq<MaintenanceSpec, 0, 128> = match r_nms
+                                                Ok(s) -> s
+                                                Err(_) -> macc.1
+                                            end
+                                            fold_continue((ok_v(), nms))
+                                        end
+                                    end
+                                end
+                                if !m_acc.0.ok then
+                                    norm_err(m_acc.0.reason, m_acc.0.message, lim)
+                                else
+                                    let p_acc: (ValidationOutcome, Set<Utf8<0, 256>, 64>, Seq<PeerSpec, 0, 64>) = fold inp.peers init (ok_v(), set_new<Utf8<0, 256>, 64>(), [; cap 64]) max_steps 64 |pacc, p|
+                                        if !pacc.0.ok then
+                                            fold_break(pacc)
+                                        else
+                                            let pr: (ValidationOutcome, PeerSpec) = validate_peer_one(p, pacc.1, t_acc.1)
+                                            if !pr.0.ok then
+                                                fold_break((pr.0, pacc.1, pacc.2))
+                                            else
+                                                let r_nps: Result<Set<Utf8<0, 256>, 64>, Unit> = pacc.1.add(pr.1.id)
+                                                let nps: Set<Utf8<0, 256>, 64> = match r_nps
+                                                    Ok(s) -> s
+                                                    Err(_) -> pacc.1
+                                                end
+                                                let r_npseq: Result<Seq<PeerSpec, 0, 64>, Unit> = pacc.2.append(pr.1)
+                                                let npseq: Seq<PeerSpec, 0, 64> = match r_npseq
+                                                    Ok(s) -> s
+                                                    Err(_) -> pacc.2
+                                                end
+                                                fold_continue((ok_v(), nps, npseq))
+                                            end
+                                        end
+                                    end
+                                    if !p_acc.0.ok then
+                                        norm_err(p_acc.0.reason, p_acc.0.message, lim)
+                                    else
+                                        NormalizeRegistryOutcome {
+                                            ok: true,
+                                            reason: "",
+                                            message: "",
+                                            schema: "eventum.registry/v1",
+                                            namespace: inp.namespace,
+                                            limits: lim,
+                                            targets: t_acc.2.sort(cmp_target),
+                                            graphs: g_acc.3.sort(cmp_graph),
+                                            workflows: wf_acc.1.sort(cmp_workflow),
+                                            maintenance: m_acc.1.sort(cmp_maint),
+                                            peers: p_acc.2.sort(cmp_peer),
+                                            unresolved_aliases: g_acc.4.sort(cmp_alias)
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn snap_err(r: Utf8<0, 64>, msg: Utf8<0, 512>) -> SnapshotValidateOutcome
+    SnapshotValidateOutcome { ok: false, reason: r, message: msg, entries: [; cap 256] }
+end
+
+pure fn validate_snap_one(e: ClaimPinEntryInput, seen: Set<Utf8<0, 256>, 256>) -> (ValidationOutcome, ClaimPinEntryInput)
+    let ve: ValidationOutcome = v_id(e.id)
+    let vd: ValidationOutcome = v_digest(e.evidence_sha256)
+    let vu: ValidationOutcome = v_utc(e.expiry_utc)
+    let sn_v: ValidationOutcome = fold e.dependency_snapshots init ok_v() max_steps 128 |sa, sn|
+        if !sa.ok then
+            fold_break(sa)
+        else
+            let vsi: ValidationOutcome = v_id(sn.dep_id)
+            let vsd: ValidationOutcome = v_digest(sn.evidence_sha256)
+            if !vsi.ok then
+                fold_break(vsi)
+            else
+                if sn.revision == 0u64 then
+                    fold_break(err_v("invalid_id", "dependency snapshot revision must be >= 1"))
+                else
+                    if !vsd.ok then fold_break(vsd) else fold_continue(ok_v()) end
+                end
+            end
+        end
+    end
+    let ne: ClaimPinEntryInput = ClaimPinEntryInput {
+        ..e,
+        dependencies: e.dependencies.sort(cmp_str),
+        dependency_snapshots: e.dependency_snapshots.sort(cmp_depsnap)
+    }
+    if !ve.ok then
+        (ve, e)
+    else
+        if seen.has(e.id) then
+            (err_v("duplicate_key", "duplicate claim in snapshot entries"), e)
+        else
+            if e.revision == 0u64 then
+                (err_v("invalid_id", "claim revision must be >= 1"), e)
+            else
+                if !vd.ok then
+                    (vd, e)
+                else
+                    if !vu.ok then
+                        (vu, e)
+                    else
+                        if !sn_v.ok then
+                            (sn_v, e)
+                        else
+                            (ok_v(), ne)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_snapshot_entries(graph_id: Utf8<0, 256>, graph_epoch: UInt64, target_id: Utf8<0, 256>, entries: Seq<ClaimPinEntryInput, 0, 256>) -> SnapshotValidateOutcome
+    let vg: ValidationOutcome = v_id(graph_id)
+    let vt: ValidationOutcome = v_id(target_id)
+    if !vg.ok then
+        snap_err(vg.reason, vg.message)
+    else
+        if graph_epoch == 0u64 then
+            snap_err("invalid_id", "graph epoch must be >= 1")
+        else
+            if !vt.ok then
+                snap_err(vt.reason, vt.message)
+            else
+                if entries.len() == 0u64 then
+                    snap_err("invalid_id", "snapshot fingerprint requires at least the target claim")
+                else
+                    let s0: Set<Utf8<0, 256>, 256> = set_new<Utf8<0, 256>, 256>()
+                    let res: (ValidationOutcome, Set<Utf8<0, 256>, 256>, Bool, Seq<ClaimPinEntryInput, 0, 256>) = fold entries init (ok_v(), s0, false, [; cap 256]) max_steps 256 |acc, e|
+                        if !acc.0.ok then
+                            fold_break(acc)
+                        else
+                            let sr: (ValidationOutcome, ClaimPinEntryInput) = validate_snap_one(e, acc.1)
+                            if !sr.0.ok then
+                                fold_break((sr.0, acc.1, acc.2, acc.3))
+                            else
+                                let r_nset: Result<Set<Utf8<0, 256>, 256>, Unit> = acc.1.add(sr.1.id)
+                                let nset: Set<Utf8<0, 256>, 256> = match r_nset
+                                    Ok(s) -> s
+                                    Err(_) -> acc.1
+                                end
+                                let r_nes: Result<Seq<ClaimPinEntryInput, 0, 256>, Unit> = acc.3.append(sr.1)
+                                let nes: Seq<ClaimPinEntryInput, 0, 256> = match r_nes
+                                    Ok(s) -> s
+                                    Err(_) -> acc.3
+                                end
+                                let ht: Bool = acc.2 || str_eq(sr.1.id, target_id)
+                                fold_continue((ok_v(), nset, ht, nes))
+                            end
+                        end
+                    end
+                    if !res.0.ok then
+                        snap_err(res.0.reason, res.0.message)
+                    else
+                        if !res.2 then
+                            snap_err("missing_reference", "target claim missing from snapshot entries")
+                        else
+                            SnapshotValidateOutcome {
+                                ok: true,
+                                reason: "",
+                                message: "",
+                                entries: res.3.sort(cmp_pin_entry)
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn event_envelope_ok(schema: Utf8<0, 128>, ns: Utf8<0, 256>, src: Utf8<0, 256>, id: Utf8<0, 256>, ev_type: Utf8<0, 256>, occurred_at: Utf8<0, 128>) -> Bool
+    validate_event_envelope(EventInput {
+        schema: schema,
+        namespace: ns,
+        source: src,
+        id: id,
+        ev_type: ev_type,
+        subject: "",
+        occurred_at: occurred_at,
+        correlation: ""
+    }).ok
+end
+
+pure fn append_dep(xs: Seq<Utf8<0, 256>, 0, 128>, s: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 128>
+    let r: Result<Seq<Utf8<0, 256>, 0, 128>, Unit> = xs.append(s)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+pure fn append_dag_node(xs: Seq<DagNodeInput, 0, 256>, n: DagNodeInput) -> Seq<DagNodeInput, 0, 256>
+    let r: Result<Seq<DagNodeInput, 0, 256>, Unit> = xs.append(n)
+    match r
+        Ok(v) -> v
+        Err(_) -> xs
+    end
+end
+
+export pure fn dag_has_no_self_cycle(id: Utf8<0, 256>) -> Bool
+    let d0: Seq<Utf8<0, 256>, 0, 128> = append_dep([; cap 128], id)
+    let nodes: Seq<DagNodeInput, 0, 256> = append_dag_node([; cap 256], DagNodeInput { id: id, deps: d0 })
+    !detect_dag_cycle(nodes).ok
+end
+
+export pure fn dag_two_cycle_rejected(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let da: Seq<Utf8<0, 256>, 0, 128> = append_dep([; cap 128], b)
+    let db: Seq<Utf8<0, 256>, 0, 128> = append_dep([; cap 128], a)
+    let n0: Seq<DagNodeInput, 0, 256> = append_dag_node([; cap 256], DagNodeInput { id: a, deps: da })
+    let nodes: Seq<DagNodeInput, 0, 256> = append_dag_node(n0, DagNodeInput { id: b, deps: db })
+    !detect_dag_cycle(nodes).ok
+end
+
+export pure fn dag_diamond_ok(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let da: Seq<Utf8<0, 256>, 0, 128> = append_dep([; cap 128], b)
+    let db: Seq<Utf8<0, 256>, 0, 128> = [; cap 128]
+    let n0: Seq<DagNodeInput, 0, 256> = append_dag_node([; cap 256], DagNodeInput { id: a, deps: da })
+    let nodes: Seq<DagNodeInput, 0, 256> = append_dag_node(n0, DagNodeInput { id: b, deps: db })
+    detect_dag_cycle(nodes).ok
+end

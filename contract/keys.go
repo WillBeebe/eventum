@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/eventum/contract/internal/fariregistry"
 )
 
 // Domain tags for stable SHA-256 key derivation (docs/runtime.md §1,
@@ -212,85 +215,74 @@ type ClaimPinEntry struct {
 // sha256(jcs(["snapshot", graphID, graphEpoch, targetID, sortedEntries])).
 // Claim IDs, dependency IDs, and dependency snapshots are sorted by UTF-8 bytes.
 func SnapshotFingerprint(graphID string, graphEpoch uint64, targetID string, entries []ClaimPinEntry) (Digest, error) {
-	if err := ValidateID(graphID); err != nil {
-		return "", err
+	if !utf8.ValidString(graphID) || !utf8.ValidString(targetID) || len(graphID) > 256 || len(targetID) > 256 {
+		return "", NewError(ErrKindInvalid, ReasonInvalidID, "invalid snapshot graph or target id")
 	}
-	if graphEpoch == 0 {
-		return "", NewError(ErrKindInvalid, ReasonInvalidID, "graph epoch must be >= 1")
+	if len(entries) > 256 {
+		return "", NewError(ErrKindInvalid, ReasonInvalidID, "snapshot entries exceed max 256")
 	}
-	if err := ValidateID(targetID); err != nil {
-		return "", err
-	}
-	if len(entries) == 0 {
-		return "", NewError(ErrKindInvalid, ReasonInvalidID, "snapshot fingerprint requires at least the target claim")
-	}
-
-	normalized := make([]ClaimPinEntry, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	hasTarget := false
+	fariEntries := make([]fariregistry.ClaimPinEntryInput, len(entries))
 	for i, e := range entries {
-		if err := ValidateID(e.ID); err != nil {
-			return "", err
-		}
-		if _, dup := seen[e.ID]; dup {
-			return "", NewError(ErrKindInvalid, ReasonDuplicateKey, fmt.Sprintf("duplicate claim %q in snapshot entries", e.ID))
-		}
-		seen[e.ID] = struct{}{}
-		if e.ID == targetID {
-			hasTarget = true
-		}
-		if e.Revision == 0 {
-			return "", NewError(ErrKindInvalid, ReasonInvalidID, fmt.Sprintf("claim %q revision must be >= 1", e.ID))
-		}
-		if err := ValidateDigest(Digest(e.EvidenceSHA256)); err != nil {
-			return "", err
-		}
-		expTime, err := ParseUTC(e.ExpiryUTC)
-		if err != nil {
-			return "", err
+		snaps := make([]fariregistry.DepSnapshotPinInput, len(e.DependencySnapshots))
+		for j, s := range e.DependencySnapshots {
+			snaps[j] = fariregistry.DepSnapshotPinInput{
+				DepId:          s.DepID,
+				Revision:       s.Revision,
+				EvidenceSha256: s.EvidenceSHA256,
+			}
 		}
 		deps := slices.Clone(e.Dependencies)
 		if deps == nil {
 			deps = []string{}
 		}
-		slices.SortFunc(deps, strings.Compare)
-
-		snaps := slices.Clone(e.DependencySnapshots)
-		if snaps == nil {
-			snaps = []DepSnapshotPin{}
-		}
-		for _, snap := range snaps {
-			if err := ValidateID(snap.DepID); err != nil {
-				return "", err
-			}
-			if snap.Revision == 0 {
-				return "", NewError(ErrKindInvalid, ReasonInvalidID, fmt.Sprintf("dependency snapshot %q revision must be >= 1", snap.DepID))
-			}
-			if err := ValidateDigest(Digest(snap.EvidenceSHA256)); err != nil {
-				return "", err
-			}
-		}
-		slices.SortFunc(snaps, func(a, b DepSnapshotPin) int {
-			return strings.Compare(a.DepID, b.DepID)
-		})
-
-		normalized[i] = ClaimPinEntry{
-			ID:                  e.ID,
+		fariEntries[i] = fariregistry.ClaimPinEntryInput{
+			Id:                  e.ID,
 			Revision:            e.Revision,
-			EvidenceSHA256:      e.EvidenceSHA256,
-			ExpiryUTC:           FormatUTC(expTime),
+			EvidenceSha256:      e.EvidenceSHA256,
+			ExpiryUtc:           e.ExpiryUTC,
 			Revoked:             e.Revoked,
 			Dependencies:        deps,
 			DependencySnapshots: snaps,
 		}
 	}
-	if !hasTarget {
-		return "", NewError(ErrKindInvalid, ReasonMissingReference, fmt.Sprintf("target claim %q missing from snapshot entries", targetID))
+	res, err := fariregistry.TryValidateSnapshotEntries(graphID, graphEpoch, targetID, fariEntries)
+	if err != nil {
+		return "", WrapError(ErrKindInvalid, ReasonInvalidID, "snapshot validation failed", err)
+	}
+	if !res.Ok {
+		return "", NewError(ErrKindInvalid, ReasonCode(res.Reason), res.Message)
+	}
+	normalized := make([]ClaimPinEntry, len(res.Entries))
+	for i, ne := range res.Entries {
+		expTime, err := ParseUTC(ne.ExpiryUtc)
+		if err != nil {
+			return "", err
+		}
+		deps := ne.Dependencies
+		if deps == nil {
+			deps = []string{}
+		}
+		snaps := make([]DepSnapshotPin, len(ne.DependencySnapshots))
+		for j, ns := range ne.DependencySnapshots {
+			snaps[j] = DepSnapshotPin{
+				DepID:          ns.DepId,
+				Revision:       ns.Revision,
+				EvidenceSHA256: ns.EvidenceSha256,
+			}
+		}
+		normalized[i] = ClaimPinEntry{
+			ID:                  ne.Id,
+			Revision:            ne.Revision,
+			EvidenceSHA256:      ne.EvidenceSha256,
+			ExpiryUTC:           FormatUTC(expTime),
+			Revoked:             ne.Revoked,
+			Dependencies:        deps,
+			DependencySnapshots: snaps,
+		}
 	}
 	slices.SortFunc(normalized, func(a, b ClaimPinEntry) int {
 		return strings.Compare(a.ID, b.ID)
 	})
-
 	k, err := HashCanonical(DomainSnapshot, graphID, graphEpoch, targetID, normalized)
 	if err != nil {
 		return "", err

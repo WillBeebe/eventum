@@ -1,6 +1,11 @@
 package contract
 
-import "time"
+import (
+	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/eventum/contract/internal/faripolicy"
+)
 
 // WorkflowStatus is the durable lifecycle state of a workflow instance
 // (docs/runtime.md §3).
@@ -18,25 +23,22 @@ const (
 	WorkflowTimedOut  WorkflowStatus = "timed_out"
 )
 
-// Valid reports whether s is a defined WorkflowStatus.
-func (s WorkflowStatus) Valid() bool {
-	switch s {
-	case WorkflowWaiting, WorkflowReady, WorkflowRunning, WorkflowSucceeded,
-		WorkflowFailed, WorkflowBlocked, WorkflowUncertain, WorkflowCancelled, WorkflowTimedOut:
-		return true
-	default:
+func validPolicyToken(raw string, fn func(string) (bool, error)) bool {
+	if !utf8.ValidString(raw) || len(raw) > 64 {
 		return false
 	}
+	ok, err := fn(raw)
+	return err == nil && ok
+}
+
+// Valid reports whether s is a defined WorkflowStatus.
+func (s WorkflowStatus) Valid() bool {
+	return validPolicyToken(string(s), faripolicy.TryIsValidWorkflowStatus)
 }
 
 // IsTerminal reports whether s is an immutable terminal workflow state.
 func (s WorkflowStatus) IsTerminal() bool {
-	switch s {
-	case WorkflowSucceeded, WorkflowFailed, WorkflowCancelled, WorkflowTimedOut:
-		return true
-	default:
-		return false
-	}
+	return validPolicyToken(string(s), faripolicy.TryIsTerminalWorkflowStatus)
 }
 
 // EffectStatus is the durable lifecycle state of an external effect
@@ -59,25 +61,14 @@ const (
 
 // Valid reports whether s is a defined EffectStatus.
 func (s EffectStatus) Valid() bool {
-	switch s {
-	case EffectPending, EffectSending, EffectSubmitted, EffectRunning, EffectCompleted,
-		EffectAccepted, EffectRejected, EffectFailed, EffectCancelled, EffectUnknown, EffectSuperseded:
-		return true
-	default:
-		return false
-	}
+	return validPolicyToken(string(s), faripolicy.TryIsValidEffectStatus)
 }
 
 // IsTerminal reports whether s is a settled terminal effect outcome.
 // Note that EffectCompleted requires promotion to EffectAccepted by the verifier
 // before satisfying an acceptance join or evidence binding.
 func (s EffectStatus) IsTerminal() bool {
-	switch s {
-	case EffectAccepted, EffectRejected, EffectFailed, EffectCancelled, EffectSuperseded:
-		return true
-	default:
-		return false
-	}
+	return validPolicyToken(string(s), faripolicy.TryIsTerminalEffectStatus)
 }
 
 // VerifyLevel specifies the required evidence level for a registered target.
@@ -90,7 +81,7 @@ const (
 
 // Valid reports whether v is a supported VerifyLevel.
 func (v VerifyLevel) Valid() bool {
-	return v == VerifyAccepted || v == VerifyCompleted
+	return validPolicyToken(string(v), faripolicy.TryIsValidVerifyLevel)
 }
 
 // EffectMode characterizes the external side-effect risk of a target.
@@ -104,7 +95,7 @@ const (
 
 // Valid reports whether m is a supported EffectMode.
 func (m EffectMode) Valid() bool {
-	return m == EffectModeReadOnly || m == EffectModeRepeatable || m == EffectModeIrreversible
+	return validPolicyToken(string(m), faripolicy.TryIsValidEffectMode)
 }
 
 // MisfirePolicy governs overdue cron occurrences (docs/runtime.md §4).
@@ -118,7 +109,7 @@ const (
 
 // Valid reports whether p is a supported MisfirePolicy.
 func (p MisfirePolicy) Valid() bool {
-	return p == MisfireSkip || p == MisfireCoalesce || p == MisfireCatchUp
+	return validPolicyToken(string(p), faripolicy.TryIsValidMisfirePolicy)
 }
 
 // GuardOnStale selects behavior when a requires_fresh guard observes stale claims.
@@ -131,7 +122,7 @@ const (
 
 // Valid reports whether g is a supported GuardOnStale value.
 func (g GuardOnStale) Valid() bool {
-	return g == GuardRevalidateAndResume || g == GuardBlock
+	return validPolicyToken(string(g), faripolicy.TryIsValidGuardOnStale)
 }
 
 // ApplyStatus records the outcome of a two-store conditional Vestigium apply

@@ -1,0 +1,980 @@
+fari 5
+
+export application contract_scenarios
+
+profile
+    name "eventum_contract_scenarios"
+    max_loop_steps 262144
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export record ValidationOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+end
+
+export record ScenarioClaimInput
+    id: Utf8<0, 256>
+    revision: UInt64
+    has_deps: Bool
+    deps: Seq<Utf8<0, 256>, 0, 128>
+    ttl_s: Int64
+end
+
+export record RevisionPairInput
+    claim_id: Utf8<0, 256>
+    revision: UInt64
+end
+
+export record ScenarioStepInput
+    action: Utf8<0, 64>
+    id: Utf8<0, 256>
+    run: Utf8<0, 256>
+    claim: Utf8<0, 256>
+    seconds: Int64
+    crash: Utf8<0, 256>
+    has_starts: Bool
+    starts: Seq<Utf8<0, 256>, 0, 128>
+    has_stale: Bool
+    stale: Seq<Utf8<0, 256>, 0, 128>
+    has_quarantined: Bool
+    quarantined: Seq<Utf8<0, 256>, 0, 128>
+    revisions: Seq<RevisionPairInput, 0, 128>
+    workflow: Utf8<0, 64>
+    outcome: Utf8<0, 256>
+end
+
+export record ScenarioCaseInput
+    id: Utf8<0, 256>
+    steps: Seq<ScenarioStepInput, 0, 256>
+end
+
+export record ScenarioSuiteInput
+    schema: Utf8<0, 128>
+    registry: Utf8<0, 512>
+    at: Utf8<0, 128>
+    graph: Utf8<0, 256>
+    has_claims: Bool
+    claims: Seq<ScenarioClaimInput, 0, 256>
+    cases: Seq<ScenarioCaseInput, 0, 128>
+end
+
+export record RegistryCrossRefInput
+    target_ids: Seq<Utf8<0, 256>, 0, 256>
+    graph_ids: Seq<Utf8<0, 256>, 0, 64>
+    required_guard_claims: Seq<Utf8<0, 256>, 0, 256>
+    required_maint_claims: Seq<Utf8<0, 256>, 0, 256>
+end
+
+export record TraceRecordInput
+    seq: UInt64
+    step_index: Int64
+    at: Utf8<0, 128>
+    kind: Utf8<0, 64>
+    namespace: Utf8<0, 256>
+    run_key: Utf8<0, 128>
+    effect_key: Utf8<0, 128>
+    repair_key: Utf8<0, 128>
+    target: Utf8<0, 256>
+    handle: Utf8<0, 256>
+    attempt: Int64
+    outcome: Utf8<0, 256>
+    reason: Utf8<0, 256>
+    input_pins: Utf8<0, 128>
+    receipt_ref: Utf8<0, 512>
+    state_digest: Utf8<0, 128>
+end
+
+export record TraceDocInput
+    schema: Utf8<0, 128>
+    case_id: Utf8<0, 256>
+    registry_digest: Utf8<0, 128>
+    has_records: Bool
+    records: Seq<TraceRecordInput, 0, 2048>
+    final_state_digest: Utf8<0, 128>
+end
+
+export record ArtifactRefInput
+    name: Utf8<0, 256>
+    ref: Utf8<0, 512>
+    digest: Utf8<0, 128>
+    audience: Utf8<0, 256>
+end
+
+export record FederationFrameInput
+    schema: Utf8<0, 128>
+    frame_kind: Utf8<0, 64>
+    origin_authority: Utf8<0, 256>
+    destination_peer: Utf8<0, 256>
+    namespace: Utf8<0, 256>
+    source: Utf8<0, 256>
+    seq: UInt64
+    key: Utf8<0, 128>
+    parent_key: Utf8<0, 128>
+    hop_budget: Int64
+    policy_digest: Utf8<0, 128>
+    expires_at: Utf8<0, 128>
+    epoch: UInt64
+    audience: Utf8<0, 256>
+    artifact_refs: Seq<ArtifactRefInput, 0, 128>
+end
+
+pure fn ok_v() -> ValidationOutcome
+    ValidationOutcome { ok: true, reason: "", message: "" }
+end
+
+pure fn err_v(reason: Utf8<0, 64>, msg: Utf8<0, 512>) -> ValidationOutcome
+    ValidationOutcome { ok: false, reason: reason, message: msg }
+end
+
+pure fn is_alpha_num(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+end
+
+pure fn is_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_lhex(b: UInt8) -> Bool
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+end
+
+pure fn cmp_str(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Int8
+    let la: UInt64 = a.byte_len()
+    let lb: UInt64 = b.byte_len()
+    let lim: UInt64 = if la < lb then la else lb end
+    repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= lim then
+            if la < lb then
+                break -1i8
+            end
+            if la > lb then
+                break 1i8
+            end
+            break 0i8
+        end
+        let ba: UInt8 = a.byte_at(i).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(i).unwrap_or(0u8)
+        if ba < bb then
+            break -1i8
+        end
+        if ba > bb then
+            break 1i8
+        end
+        continue(i + 1u64)
+    end
+end
+
+pure fn v_id(s: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_v("invalid_id", "id length outside [1, 128]")
+    else
+        repeat max_iters 129 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_v()
+            end
+            let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+            if !is_alpha_num(b) && b != 46u8 && b != 95u8 && b != 45u8 then
+                break err_v("invalid_id", "id contains invalid character")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn v_digest(s: Utf8<0, 256>) -> ValidationOutcome
+    let n: UInt64 = s.byte_len()
+    if n != 64u64 then
+        err_v("invalid_id", "digest must be 64 lowercase hex chars")
+    else
+        repeat max_iters 65 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_v()
+            end
+            if !is_lhex(s.byte_at(i).unwrap_or(0u8)) then
+                break err_v("invalid_id", "digest contains non-lowercase-hex char")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn v_handle(h: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = h.byte_len()
+    if n == 0u64 || n > 128u64 then
+        err_v("invalid_id", "handle length outside [1, 128]")
+    else
+        if h.contains("..") then
+            err_v("invalid_id", "handle contains disallowed '..'")
+        else
+            let first: UInt8 = h.byte_at(0u64).unwrap_or(0u8)
+            if !is_alpha_num(first) then
+                err_v("invalid_id", "handle must start with ASCII letter or digit")
+            else
+                repeat max_iters 129 with i: UInt64 = 1u64
+                    if i >= n then
+                        break ok_v()
+                    end
+                    let b: UInt8 = h.byte_at(i).unwrap_or(0u8)
+                    if !is_alpha_num(b) && b != 46u8 && b != 95u8 && b != 45u8 && b != 58u8 then
+                        break err_v("invalid_id", "handle contains invalid character")
+                    end
+                    continue(i + 1u64)
+                end
+            end
+        end
+    end
+end
+
+pure fn v_bounded_ref(r: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = r.byte_len()
+    if n == 0u64 || n > 256u64 then
+        err_v("invalid_id", "ref length outside [1, 256]")
+    else
+        repeat max_iters 257 with i: UInt64 = 0u64
+            if i >= n then
+                break ok_v()
+            end
+            let b: UInt8 = r.byte_at(i).unwrap_or(0u8)
+            if b < 32u8 || b == 127u8 then
+                break err_v("invalid_id", "ref contains control character")
+            end
+            continue(i + 1u64)
+        end
+    end
+end
+
+pure fn colon_step(idx: UInt64, b: UInt8, col_i: Int64, col_n: UInt64) -> (Int64, UInt64)
+    if b == 58u8 then
+        ((idx as Int64), col_n + 1u64)
+    else
+        (col_i, col_n)
+    end
+end
+
+pure fn v_fixture_handle(h: Utf8<0, 512>) -> ValidationOutcome
+    let n: UInt64 = h.byte_len()
+    if n == 0u64 || n > 256u64 then
+        err_v("invalid_id", "fixture handle must match target:ordinal")
+    else
+        let sp: (Int64, UInt64) = repeat max_iters 257 with i: UInt64 = 0u64, col_i: Int64 = -1i64, col_n: UInt64 = 0u64
+            if i >= n then
+                break (col_i, col_n)
+            end
+            let nx: (Int64, UInt64) = colon_step(i, h.byte_at(i).unwrap_or(0u8), col_i, col_n)
+            continue(i + 1u64, nx.0, nx.1)
+        end
+        if sp.1 != 1u64 || sp.0 <= 0i64 then
+            err_v("invalid_id", "fixture handle must match target:ordinal")
+        else
+            let col_u: UInt64 = (sp.0 as UInt64)
+            if col_u > 128u64 || col_u + 1u64 >= n then
+                err_v("invalid_id", "fixture handle ordinal must be positive integer")
+            else
+                let pref_v: ValidationOutcome = repeat max_iters 129 with j: UInt64 = 0u64
+                    if j >= col_u then
+                        break ok_v()
+                    end
+                    let b: UInt8 = h.byte_at(j).unwrap_or(0u8)
+                    if !is_alpha_num(b) && b != 46u8 && b != 95u8 && b != 45u8 then
+                        break err_v("invalid_id", "id contains invalid character")
+                    end
+                    continue(j + 1u64)
+                end
+                if !pref_v.ok then
+                    pref_v
+                else
+                    let st_ord: UInt64 = col_u + 1u64
+                    let first_o: UInt8 = h.byte_at(st_ord).unwrap_or(0u8)
+                    let pos_o: UInt64 = if first_o == 43u8 then st_ord + 1u64 else st_ord end
+                    if pos_o >= n || (n - pos_o) > 18u64 then
+                        err_v("invalid_id", "fixture handle ordinal must be positive integer")
+                    else
+                        let ord_v: Int64 = repeat max_iters 32 with k: UInt64 = pos_o, acc: Int64 = 0i64
+                            if k >= n then
+                                break acc
+                            end
+                            let b: UInt8 = h.byte_at(k).unwrap_or(0u8)
+                            if !is_digit(b) then
+                                break -1i64
+                            end
+                            continue(k + 1u64, acc * 10i64 + ((b - 48u8) as Int64))
+                        end
+                        if ord_v < 1i64 then
+                            err_v("invalid_id", "fixture handle ordinal must be positive integer")
+                        else
+                            ok_v()
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn d2(s: Utf8<0, 128>, idx: UInt64) -> Int64
+    let a: UInt8 = s.byte_at(idx).unwrap_or(0u8)
+    let b: UInt8 = s.byte_at(idx + 1u64).unwrap_or(0u8)
+    if !is_digit(a) || !is_digit(b) then -1i64 else ((a - 48u8) as Int64) * 10i64 + ((b - 48u8) as Int64) end
+end
+
+pure fn v_utc(raw: Utf8<0, 128>) -> ValidationOutcome
+    let n: UInt64 = raw.byte_len()
+    if n < 20u64 || n > 30u64 then
+        err_v("invalid_timestamp", "timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+    else
+        let bad_delim: Bool = (raw.byte_at(4u64).unwrap_or(0u8) != 45u8 || raw.byte_at(7u64).unwrap_or(0u8) != 45u8 || raw.byte_at(10u64).unwrap_or(0u8) != 84u8 || raw.byte_at(13u64).unwrap_or(0u8) != 58u8 || raw.byte_at(16u64).unwrap_or(0u8) != 58u8 || raw.byte_at(n - 1u64).unwrap_or(0u8) != 90u8)
+        if bad_delim then
+            err_v("invalid_timestamp", "timestamp must be UTC RFC 3339 with 'T' and trailing 'Z'")
+        else
+            let yhi: Int64 = d2(raw, 0u64)
+            let ylo: Int64 = d2(raw, 2u64)
+            let mo: Int64 = d2(raw, 5u64)
+            let dy: Int64 = d2(raw, 8u64)
+            let hr: Int64 = d2(raw, 11u64)
+            let mn: Int64 = d2(raw, 14u64)
+            let sc: Int64 = d2(raw, 17u64)
+            let yr: Int64 = if yhi < 0i64 || ylo < 0i64 then -1i64 else yhi * 100i64 + ylo end
+            let leap: Bool = yr >= 0i64 && ((yr % 4i64 == 0i64 && yr % 100i64 != 0i64) || yr % 400i64 == 0i64)
+            let dim: Int64 = if mo == 2i64 then (if leap then 29i64 else 28i64 end) else (if mo == 4i64 || mo == 6i64 || mo == 9i64 || mo == 11i64 then 30i64 else 31i64 end) end
+            let bad_cal: Bool = (yr < 0i64 || mo < 1i64 || mo > 12i64 || dy < 1i64 || dy > dim || hr < 0i64 || hr > 23i64 || mn < 0i64 || mn > 59i64 || sc < 0i64 || sc > 59i64)
+            if bad_cal then
+                err_v("invalid_timestamp", "invalid UTC RFC 3339 calendar/time component")
+            else
+                if n == 20u64 then
+                    ok_v()
+                else
+                    if raw.byte_at(19u64).unwrap_or(0u8) != 46u8 then
+                        err_v("invalid_timestamp", "timestamp fractional seconds invalid")
+                    else
+                        let flen: UInt64 = n - 21u64
+                        if flen == 0u64 || flen > 9u64 then
+                            err_v("invalid_timestamp", "timestamp fractional seconds must have 1..9 digits")
+                        else
+                            repeat max_iters 10 with k: UInt64 = 0u64
+                                if k >= flen then
+                                    break ok_v()
+                                end
+                                if !is_digit(raw.byte_at(20u64 + k).unwrap_or(0u8)) then
+                                    break err_v("invalid_timestamp", "timestamp contains non-digit fractional second")
+                                end
+                                continue(k + 1u64)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn first_err(a: ValidationOutcome, b: ValidationOutcome) -> ValidationOutcome
+    if !a.ok then a else b end
+end
+
+pure fn digit_str(d: Int64) -> Utf8<0, 4>
+    match d
+        0i64 -> "0"
+        1i64 -> "1"
+        2i64 -> "2"
+        3i64 -> "3"
+        4i64 -> "4"
+        5i64 -> "5"
+        6i64 -> "6"
+        7i64 -> "7"
+        8i64 -> "8"
+        _ -> "9"
+    end
+end
+
+pure fn int_to_str(v: Int64) -> Utf8<0, 32>
+    if v <= 0i64 then
+        "0"
+    else
+        repeat max_iters 20 with n: Int64 = v, acc: Utf8<0, 32> = ""
+            if n <= 0i64 then
+                break acc
+            end
+            let d: Int64 = n % 10i64
+            let r_na: Result<Utf8<0, 32>, Unit> = digit_str(d).concat(acc)
+            let next_acc: Utf8<0, 32> = match r_na
+                Ok(s) -> s
+                Err(_) -> acc
+            end
+            continue(n / 10i64, next_acc)
+        end
+    end
+end
+
+pure fn is_valid_wf_status(s: Utf8<0, 64>) -> Bool
+    (str_eq(s, "waiting") || str_eq(s, "ready") || str_eq(s, "running") || str_eq(s, "succeeded") || str_eq(s, "failed") || str_eq(s, "blocked") || str_eq(s, "uncertain") || str_eq(s, "cancelled") || str_eq(s, "timed_out"))
+end
+
+pure fn is_valid_trace_kind(k: Utf8<0, 64>) -> Bool
+    (str_eq(k, "ingress") || str_eq(k, "delivery") || str_eq(k, "decision") || str_eq(k, "timer") || str_eq(k, "start") || str_eq(k, "observation") || str_eq(k, "verification") || str_eq(k, "apply") || str_eq(k, "guard") || str_eq(k, "crash") || str_eq(k, "recovery") || str_eq(k, "audit"))
+end
+
+pure fn detect_claims_cycle(claims: Seq<ScenarioClaimInput, 0, 256>) -> ValidationOutcome
+    let n: UInt64 = claims.len()
+    if n == 0u64 then
+        ok_v()
+    else
+        let node_set_init: Set<Utf8<0, 256>, 256> = set_new<Utf8<0, 256>, 256>()
+        let node_set: Set<Utf8<0, 256>, 256> = fold claims init node_set_init max_steps 256 |acc, c|
+            let res: Result<Set<Utf8<0, 256>, 256>, Unit> = acc.add(c.id)
+            match res
+                Ok(nxt) -> fold_continue(nxt)
+                Err(_) -> fold_continue(acc)
+            end
+        end
+        let vis0: Set<Utf8<0, 256>, 256> = set_new<Utf8<0, 256>, 256>()
+        repeat max_iters 257 with round: UInt64 = 0u64, vis: Set<Utf8<0, 256>, 256> = vis0
+            if vis.len() >= node_set.len() then
+                break ok_v()
+            end
+            if round >= n then
+                break err_v("cycle_detected", "dependency cycle detected in claims")
+            end
+            let step: (Set<Utf8<0, 256>, 256>, Bool) = fold claims init (vis, false) max_steps 256 |st, c|
+                let cur_vis: Set<Utf8<0, 256>, 256> = st.0
+                if cur_vis.has(c.id) then
+                    fold_continue(st)
+                else
+                    let all_ready: Bool = fold c.deps init true max_steps 128 |ok_acc, dep|
+                        if !ok_acc then
+                            fold_break(false)
+                        else
+                            if node_set.has(dep) && !cur_vis.has(dep) then
+                                fold_break(false)
+                            else
+                                fold_continue(true)
+                            end
+                        end
+                    end
+                    if all_ready then
+                        let add_r: Result<Set<Utf8<0, 256>, 256>, Unit> = cur_vis.add(c.id)
+                        let nxt_vis: Set<Utf8<0, 256>, 256> = match add_r
+                            Ok(s) -> s
+                            Err(_) -> cur_vis
+                        end
+                        fold_continue((nxt_vis, true))
+                    else
+                        fold_continue(st)
+                    end
+                end
+            end
+            if !step.1 then
+                break err_v("cycle_detected", "dependency cycle detected in claims")
+            end
+            continue(round + 1u64, step.0)
+        end
+    end
+end
+
+pure fn validate_sorted_unique_claims(ids: Seq<Utf8<0, 256>, 0, 128>, claim_set: Set<Utf8<0, 256>, 256>) -> ValidationOutcome
+    let acc_init: (ValidationOutcome, Utf8<0, 256>, Bool) = (ok_v(), "", false)
+    let res: (ValidationOutcome, Utf8<0, 256>, Bool) = fold ids init acc_init max_steps 128 |acc, cid|
+        if !acc.0.ok then
+            fold_break(acc)
+        else
+            if !claim_set.has(cid) then
+                fold_break((err_v("missing_reference", "unknown claim in expect set"), acc.1, acc.2))
+            else
+                if acc.2 then
+                    let c: Int8 = cmp_str(acc.1, cid)
+                    if c == 0i8 then
+                        fold_break((err_v("duplicate_key", "duplicate claim in expect set"), cid, true))
+                    else
+                        if c > 0i8 then
+                            fold_break((err_v("invalid_scenario", "expect claim set must be strictly sorted"), cid, true))
+                        else
+                            fold_continue((ok_v(), cid, true))
+                        end
+                    end
+                else
+                    fold_continue((ok_v(), cid, true))
+                end
+            end
+        end
+    end
+    res.0
+end
+
+pure fn validate_claim_one(c: ScenarioClaimInput, seen: Set<Utf8<0, 256>, 256>) -> ValidationOutcome
+    let vi: ValidationOutcome = v_id(c.id)
+    if !vi.ok then
+        vi
+    else
+        if seen.has(c.id) then
+            err_v("duplicate_key", "duplicate scenario claim")
+        else
+            if c.revision == 0u64 then
+                err_v("invalid_scenario", "claim revision must be >= 1")
+            else
+                if !c.has_deps then
+                    err_v("invalid_scenario", "claim deps list is required")
+                else
+                    if c.ttl_s <= 0i64 then
+                        err_v("invalid_duration", "claim ttl_s must be positive")
+                    else
+                        ok_v()
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_step_action(st: ScenarioStepInput, handles: Set<Utf8<0, 320>, 256>, claim_set: Set<Utf8<0, 256>, 256>) -> ValidationOutcome
+    if str_eq(st.action, "publish") then
+        let vi: ValidationOutcome = v_id(st.id)
+        if !vi.ok then err_v("invalid_scenario", "step publish requires valid id") else ok_v() end
+    else
+        if str_eq(st.action, "accept") || str_eq(st.action, "reject") || str_eq(st.action, "fail") || str_eq(st.action, "cancel") then
+            let fh: ValidationOutcome = v_fixture_handle(st.run)
+            if !fh.ok then
+                err_v("invalid_scenario", "step requires valid run handle")
+            else
+                if !handles.has(st.run) then
+                    err_v("missing_reference", "step references unstarted handle")
+                else
+                    ok_v()
+                end
+            end
+        else
+            if str_eq(st.action, "revise") || str_eq(st.action, "revoke") then
+                if !claim_set.has(st.claim) then
+                    err_v("missing_reference", "step references unknown claim")
+                else
+                    ok_v()
+                end
+            else
+                if str_eq(st.action, "advance") then
+                    if st.seconds <= 0i64 then err_v("invalid_duration", "step advance requires seconds > 0") else ok_v() end
+                else
+                    if str_eq(st.action, "restart") || str_eq(st.action, "sweep") || str_eq(st.action, "trigger_daily") || str_eq(st.action, "crash") then
+                        ok_v()
+                    else
+                        err_v("invalid_scenario", "unknown scenario step action")
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn validate_scenario_step_one(st: ScenarioStepInput, handles: Set<Utf8<0, 320>, 256>, hcounts: Map<Utf8<0, 256>, Int64, 256>, claim_set: Set<Utf8<0, 256>, 256>) -> (ValidationOutcome, Set<Utf8<0, 320>, 256>, Map<Utf8<0, 256>, Int64, 256>)
+    let av: ValidationOutcome = validate_step_action(st, handles, claim_set)
+    let cv: ValidationOutcome = if st.crash.byte_len() > 0u64 then v_id(st.crash) else ok_v() end
+    if !av.ok then
+        (av, handles, hcounts)
+    else
+        if !cv.ok then
+            (cv, handles, hcounts)
+        else
+            if !st.has_starts then
+                (err_v("invalid_scenario", "expect.starts is required"), handles, hcounts)
+            else
+                let st_res: (ValidationOutcome, Utf8<0, 256>, Bool, Set<Utf8<0, 320>, 256>, Map<Utf8<0, 256>, Int64, 256>) = fold st.starts init (ok_v(), "", false, handles, hcounts) max_steps 128 |acc, target|
+                    if !acc.0.ok then
+                        fold_break(acc)
+                    else
+                        if acc.2 && cmp_str(acc.1, target) > 0i8 then
+                            fold_break((err_v("invalid_scenario", "expect.starts must be sorted"), target, true, acc.3, acc.4))
+                        else
+                            let vt: ValidationOutcome = v_id(target)
+                            if !vt.ok then
+                                fold_break((vt, target, true, acc.3, acc.4))
+                            else
+                                let next_cnt: Int64 = acc.4.get(target).unwrap_or(0i64) + 1i64
+                                let rm: Result<Map<Utf8<0, 256>, Int64, 256>, Unit> = acc.4.put(target, next_cnt)
+                                let nm: Map<Utf8<0, 256>, Int64, 256> = match rm
+                                    Ok(m) -> m
+                                    Err(_) -> acc.4
+                                end
+                                let hkey: Utf8<0, 320> = target.concat(":").concat(int_to_str(next_cnt))
+                                let rh: Result<Set<Utf8<0, 320>, 256>, Unit> = acc.3.add(hkey)
+                                let nh: Set<Utf8<0, 320>, 256> = match rh
+                                    Ok(s) -> s
+                                    Err(_) -> acc.3
+                                end
+                                fold_continue((ok_v(), target, true, nh, nm))
+                            end
+                        end
+                    end
+                end
+                if !st_res.0.ok then
+                    (st_res.0, handles, hcounts)
+                else
+                    let sv: ValidationOutcome = if st.has_stale then validate_sorted_unique_claims(st.stale, claim_set) else ok_v() end
+                    let qv: ValidationOutcome = if st.has_quarantined then validate_sorted_unique_claims(st.quarantined, claim_set) else ok_v() end
+                    let rv: ValidationOutcome = fold st.revisions init ok_v() max_steps 128 |ra, rp|
+                        if !ra.ok then
+                            fold_break(ra)
+                        else
+                            if !claim_set.has(rp.claim_id) then
+                                fold_break(err_v("missing_reference", "expect.revisions unknown claim"))
+                            else
+                                if rp.revision == 0u64 then
+                                    fold_break(err_v("invalid_scenario", "expect.revisions value must be >= 1"))
+                                else
+                                    fold_continue(ok_v())
+                                end
+                            end
+                        end
+                    end
+                    let wv: ValidationOutcome = if st.workflow.byte_len() > 0u64 && !is_valid_wf_status(st.workflow) then
+                        err_v("invalid_scenario", "invalid expect.workflow")
+                    else
+                        ok_v()
+                    end
+                    let ov: ValidationOutcome = if st.outcome.byte_len() > 0u64 then v_id(st.outcome) else ok_v() end
+                    if !sv.ok then
+                        (sv, st_res.3, st_res.4)
+                    else
+                        if !qv.ok then
+                            (qv, st_res.3, st_res.4)
+                        else
+                            if !rv.ok then
+                                (rv, st_res.3, st_res.4)
+                            else
+                                if !wv.ok then
+                                    (wv, st_res.3, st_res.4)
+                                else
+                                    (ov, st_res.3, st_res.4)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_scenarios(s: ScenarioSuiteInput) -> ValidationOutcome
+    let reg_trim: Utf8<0, 512> = s.registry.trim()
+    let v_at: ValidationOutcome = v_utc(s.at)
+    let v_gr: ValidationOutcome = v_id(s.graph)
+    if !str_eq(s.schema, "eventum.scenarios/v1") then
+        err_v("unsupported_schema", "unsupported scenarios schema, want eventum.scenarios/v1")
+    else
+        if reg_trim.byte_len() == 0u64 || s.registry.byte_len() > 256u64 || s.registry.contains("..") then
+            err_v("invalid_scenario", "scenarios registry reference must be 1..256 chars and relative")
+        else
+            if !v_at.ok then
+                v_at
+            else
+                if !v_gr.ok then
+                    v_gr
+                else
+                    if !s.has_claims then
+                        err_v("invalid_scenario", "scenarios claims list is required")
+                    else
+                        let cl_acc: (ValidationOutcome, Set<Utf8<0, 256>, 256>) = fold s.claims init (ok_v(), set_new<Utf8<0, 256>, 256>()) max_steps 256 |ca, c|
+                            if !ca.0.ok then
+                                fold_break(ca)
+                            else
+                                let vc: ValidationOutcome = validate_claim_one(c, ca.1)
+                                if !vc.ok then
+                                    fold_break((vc, ca.1))
+                                else
+                                    let rc: Result<Set<Utf8<0, 256>, 256>, Unit> = ca.1.add(c.id)
+                                    let nc: Set<Utf8<0, 256>, 256> = match rc
+                                        Ok(st) -> st
+                                        Err(_) -> ca.1
+                                    end
+                                    fold_continue((ok_v(), nc))
+                                end
+                            end
+                        end
+                        if !cl_acc.0.ok then
+                            cl_acc.0
+                        else
+                            let claim_set: Set<Utf8<0, 256>, 256> = cl_acc.1
+                            let deps_v: ValidationOutcome = fold s.claims init ok_v() max_steps 256 |da, c|
+                                if !da.ok then
+                                    fold_break(da)
+                                else
+                                    let s0: Set<Utf8<0, 256>, 128> = set_new<Utf8<0, 256>, 128>()
+                                    let inner_v: (ValidationOutcome, Set<Utf8<0, 256>, 128>) = fold c.deps init (ok_v(), s0) max_steps 128 |ia, d|
+                                        if !ia.0.ok then
+                                            fold_break(ia)
+                                        else
+                                            if ia.1.has(d) then
+                                                fold_break((err_v("duplicate_key", "claim duplicate dep"), ia.1))
+                                            else
+                                                if !claim_set.has(d) then
+                                                    fold_break((err_v("missing_reference", "claim references unknown dep"), ia.1))
+                                                else
+                                                    let rd: Result<Set<Utf8<0, 256>, 128>, Unit> = ia.1.add(d)
+                                                    let nd: Set<Utf8<0, 256>, 128> = match rd
+                                                        Ok(st) -> st
+                                                        Err(_) -> ia.1
+                                                    end
+                                                    fold_continue((ok_v(), nd))
+                                                end
+                                            end
+                                        end
+                                    end
+                                    if !inner_v.0.ok then fold_break(inner_v.0) else fold_continue(ok_v()) end
+                                end
+                            end
+                            if !deps_v.ok then
+                                deps_v
+                            else
+                                let cyc_v: ValidationOutcome = detect_claims_cycle(s.claims)
+                                if !cyc_v.ok then
+                                    cyc_v
+                                else
+                                    if s.cases.len() == 0u64 then
+                                        err_v("invalid_scenario", "scenarios must contain at least one case")
+                                    else
+                                        let c_acc: (ValidationOutcome, Set<Utf8<0, 256>, 128>) = fold s.cases init (ok_v(), set_new<Utf8<0, 256>, 128>()) max_steps 128 |tca, tc|
+                                            if !tca.0.ok then
+                                                fold_break(tca)
+                                            else
+                                                let vcid: ValidationOutcome = v_id(tc.id)
+                                                if !vcid.ok then
+                                                    fold_break((vcid, tca.1))
+                                                else
+                                                    if tca.1.has(tc.id) then
+                                                        fold_break((err_v("duplicate_key", "duplicate scenario case"), tca.1))
+                                                    else
+                                                        if tc.steps.len() == 0u64 then
+                                                            fold_break((err_v("invalid_scenario", "case must contain at least one step"), tca.1))
+                                                        else
+                                                            let init_s: (ValidationOutcome, Set<Utf8<0, 320>, 256>, Map<Utf8<0, 256>, Int64, 256>) = (ok_v(), set_new<Utf8<0, 320>, 256>(), map_new<Utf8<0, 256>, Int64, 256>())
+                                                            let steps_r: (ValidationOutcome, Set<Utf8<0, 320>, 256>, Map<Utf8<0, 256>, Int64, 256>) = fold tc.steps init init_s max_steps 256 |sa, st|
+                                                                if !sa.0.ok then
+                                                                    fold_break(sa)
+                                                                else
+                                                                    let sr: (ValidationOutcome, Set<Utf8<0, 320>, 256>, Map<Utf8<0, 256>, Int64, 256>) = validate_scenario_step_one(st, sa.1, sa.2, claim_set)
+                                                                    if !sr.0.ok then fold_break(sr) else fold_continue(sr) end
+                                                                end
+                                                            end
+                                                            if !steps_r.0.ok then
+                                                                fold_break((steps_r.0, tca.1))
+                                                            else
+                                                                let rc_add: Result<Set<Utf8<0, 256>, 128>, Unit> = tca.1.add(tc.id)
+                                                                let nc_set: Set<Utf8<0, 256>, 128> = match rc_add
+                                                                    Ok(st) -> st
+                                                                    Err(_) -> tca.1
+                                                                end
+                                                                fold_continue((ok_v(), nc_set))
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                        c_acc.0
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_scenarios_cross_refs(s: ScenarioSuiteInput, refs: RegistryCrossRefInput) -> ValidationOutcome
+    let vs: ValidationOutcome = validate_scenarios(s)
+    if !vs.ok then
+        vs
+    else
+        let targets: Set<Utf8<0, 256>, 256> = fold refs.target_ids init set_new<Utf8<0, 256>, 256>() max_steps 256 |acc, tid|
+            let r: Result<Set<Utf8<0, 256>, 256>, Unit> = acc.add(tid)
+            match r Ok(v) -> fold_continue(v) Err(_) -> fold_continue(acc) end
+        end
+        let graphs: Set<Utf8<0, 256>, 64> = fold refs.graph_ids init set_new<Utf8<0, 256>, 64>() max_steps 64 |acc, gid|
+            let r: Result<Set<Utf8<0, 256>, 64>, Unit> = acc.add(gid)
+            match r Ok(v) -> fold_continue(v) Err(_) -> fold_continue(acc) end
+        end
+        let claims: Set<Utf8<0, 256>, 256> = fold s.claims init set_new<Utf8<0, 256>, 256>() max_steps 256 |acc, c|
+            let r: Result<Set<Utf8<0, 256>, 256>, Unit> = acc.add(c.id)
+            match r Ok(v) -> fold_continue(v) Err(_) -> fold_continue(acc) end
+        end
+        if !graphs.has(s.graph) then
+            err_v("missing_reference", "scenario graph not registered")
+        else
+            let g_v: ValidationOutcome = fold refs.required_guard_claims init ok_v() max_steps 256 |ga, cid|
+                if !ga.ok then
+                    fold_break(ga)
+                else
+                    if !claims.has(cid) then fold_break(err_v("missing_reference", "workflow guard claim missing from scenarios")) else fold_continue(ok_v()) end
+                end
+            end
+            if !g_v.ok then
+                g_v
+            else
+                let m_v: ValidationOutcome = fold refs.required_maint_claims init ok_v() max_steps 256 |ma, cid|
+                    if !ma.ok then
+                        fold_break(ma)
+                    else
+                        if !claims.has(cid) then fold_break(err_v("missing_reference", "maintenance claim missing from scenarios")) else fold_continue(ok_v()) end
+                    end
+                end
+                if !m_v.ok then
+                    m_v
+                else
+                    fold s.cases init ok_v() max_steps 128 |tca, tc|
+                        if !tca.ok then
+                            fold_break(tca)
+                        else
+                            let sv: ValidationOutcome = fold tc.steps init ok_v() max_steps 256 |sa, st|
+                                if !sa.ok then
+                                    fold_break(sa)
+                                else
+                                    let tv: ValidationOutcome = fold st.starts init ok_v() max_steps 128 |ta, t|
+                                        if !ta.ok then
+                                            fold_break(ta)
+                                        else
+                                            if !targets.has(t) then fold_break(err_v("missing_reference", "scenario references unknown target")) else fold_continue(ok_v()) end
+                                        end
+                                    end
+                                    if !tv.ok then fold_break(tv) else fold_continue(ok_v()) end
+                                end
+                            end
+                            if !sv.ok then fold_break(sv) else fold_continue(ok_v()) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn opt_id(s: Utf8<0, 256>) -> ValidationOutcome
+    if s.byte_len() > 0u64 then v_id(s) else ok_v() end
+end
+
+pure fn opt_digest(s: Utf8<0, 128>) -> ValidationOutcome
+    if s.byte_len() > 0u64 then v_digest(s) else ok_v() end
+end
+
+pure fn validate_trace_record_one(rec: TraceRecordInput) -> ValidationOutcome
+    if !is_valid_trace_kind(rec.kind) then
+        err_v("invalid_json", "trace record has invalid kind")
+    else
+        let vat: ValidationOutcome = v_utc(rec.at)
+        if !vat.ok then
+            vat
+        else
+            if rec.step_index < 0i64 || rec.attempt < 0i64 then
+                err_v("invalid_json", "trace record step_index and attempt must be >= 0")
+            else
+                let v1: ValidationOutcome = opt_id(rec.namespace)
+                let v2: ValidationOutcome = opt_digest(rec.run_key)
+                let v3: ValidationOutcome = opt_digest(rec.effect_key)
+                let v4: ValidationOutcome = opt_digest(rec.repair_key)
+                let v5: ValidationOutcome = opt_id(rec.target)
+                let v6: ValidationOutcome = if rec.handle.byte_len() > 0u64 then v_handle(rec.handle) else ok_v() end
+                let v7: ValidationOutcome = opt_id(rec.outcome)
+                let v8: ValidationOutcome = opt_id(rec.reason)
+                let v9: ValidationOutcome = opt_digest(rec.input_pins)
+                let v10: ValidationOutcome = if rec.receipt_ref.byte_len() > 0u64 then v_bounded_ref(rec.receipt_ref) else ok_v() end
+                let v11: ValidationOutcome = opt_digest(rec.state_digest)
+                first_err(v1, first_err(v2, first_err(v3, first_err(v4, first_err(v5, first_err(v6, first_err(v7, first_err(v8, first_err(v9, first_err(v10, v11))))))))))
+            end
+        end
+    end
+end
+
+export pure fn validate_trace_doc(doc: TraceDocInput) -> ValidationOutcome
+    let vc: ValidationOutcome = opt_id(doc.case_id)
+    let vr: ValidationOutcome = v_digest(doc.registry_digest)
+    let vf: ValidationOutcome = v_digest(doc.final_state_digest)
+    if !str_eq(doc.schema, "eventum.trace/v1") then
+        err_v("unsupported_schema", "unsupported trace schema, want eventum.trace/v1")
+    else
+        if !vc.ok then
+            vc
+        else
+            if !vr.ok then
+                vr
+            else
+                if !vf.ok then
+                    vf
+                else
+                    if !doc.has_records then
+                        err_v("invalid_json", "trace records list is required")
+                    else
+                        fold doc.records init ok_v() max_steps 2048 |acc, rec|
+                            if !acc.ok then
+                                fold_break(acc)
+                            else
+                                let rv: ValidationOutcome = validate_trace_record_one(rec)
+                                if !rv.ok then fold_break(rv) else fold_continue(ok_v()) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_federation_frame(f: FederationFrameInput) -> ValidationOutcome
+    let fk_ok: Bool = str_eq(f.frame_kind, "dispatch") || str_eq(f.frame_kind, "event") || str_eq(f.frame_kind, "ack") || str_eq(f.frame_kind, "receipt")
+    let v1: ValidationOutcome = v_id(f.origin_authority)
+    let v2: ValidationOutcome = v_id(f.destination_peer)
+    let v3: ValidationOutcome = v_id(f.namespace)
+    let v4: ValidationOutcome = v_id(f.source)
+    let v5: ValidationOutcome = v_id(f.audience)
+    let vk: ValidationOutcome = v_digest(f.key)
+    let vpk: ValidationOutcome = opt_digest(f.parent_key)
+    let vpd: ValidationOutcome = v_digest(f.policy_digest)
+    let vexp: ValidationOutcome = v_utc(f.expires_at)
+    let f_head: ValidationOutcome = first_err(v1, first_err(v2, first_err(v3, first_err(v4, v5))))
+    let f_tail: ValidationOutcome = first_err(vk, first_err(vpk, first_err(if f.hop_budget < 0i64 || f.hop_budget > 16i64 then err_v("hop_budget_exceeded", "hop_budget outside [0, 16]") else ok_v() end, first_err(vpd, vexp))))
+    if !str_eq(f.schema, "eventum.federation/v1") then
+        err_v("unsupported_schema", "unsupported federation schema, want eventum.federation/v1")
+    else
+        if !fk_ok then
+            err_v("invalid_json", "invalid federation frame_kind")
+        else
+            if !f_head.ok then
+                f_head
+            else
+                if f.seq == 0u64 || f.epoch == 0u64 then
+                    err_v("invalid_id", "federation seq and epoch must be >= 1")
+                else
+                    if !f_tail.ok then
+                        f_tail
+                    else
+                        fold f.artifact_refs init ok_v() max_steps 128 |aa, ar|
+                            if !aa.ok then
+                                fold_break(aa)
+                            else
+                                let an: ValidationOutcome = v_id(ar.name)
+                                let arf: ValidationOutcome = v_bounded_ref(ar.ref)
+                                let ad: ValidationOutcome = v_digest(ar.digest)
+                                let aau: ValidationOutcome = v_id(ar.audience)
+                                let ar_v: ValidationOutcome = first_err(an, first_err(arf, first_err(ad, aau)))
+                                if !ar_v.ok then fold_break(ar_v) else fold_continue(ok_v()) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn trace_kind_valid(k: Utf8<0, 64>) -> Bool
+    is_valid_trace_kind(k)
+end
+
+export pure fn fixture_handle_ok(h: Utf8<0, 512>) -> Bool
+    v_fixture_handle(h).ok
+end
+
+export pure fn bounded_ref_ok(r: Utf8<0, 512>) -> Bool
+    v_bounded_ref(r).ok
+end

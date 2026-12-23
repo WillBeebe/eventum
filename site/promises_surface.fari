@@ -1,0 +1,28 @@
+fari 4
+# Checked Fari 4 HTML surface for Eventum's homepage promise semantics grid (#semantics).
+# Compiled via: faric go -html -package promisessurface -o site/internal/promisessurface/promisessurface_gen.go site/promises_surface.fari
+
+choice PromiseIntent
+    Idle
+end
+
+record PromiseCard
+    key   : Ascii<1,32>
+    title : Utf8<1,96>
+    body  : Utf8<1,512>
+end
+
+record PromisesModel
+    cards : Window<PromiseCard,8>
+end
+
+export surface promise_cards(m: PromisesModel) emits PromiseIntent profile "surface-v3"
+    group(label="Promise semantics", class=classes("trio", "gap"))
+        each c in m.cards key c.key
+            group(label=c.title)
+                heading(level=3, value=c.title)
+                text(value=c.body)
+            end
+        end
+    end
+end

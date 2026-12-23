@@ -1,0 +1,162 @@
+fari 4
+# Exhaustive site verification and guardrail policies for eventum/site.
+# Compiled via: faric go -package policy -o site/internal/policy/policy_gen.go site/policy.fari
+
+opaque Line = Utf8<1,256> derives Data
+
+choice SiteVerdict
+    SitePass
+    SiteFail(reason: Line)
+end
+
+export decision evaluate_brief_input(
+    has_content: Bool,
+    valid_utf8: Bool,
+    placeholder_count: Range<0,1024>
+) -> SiteVerdict ! {}
+    return match has_content | valid_utf8 | placeholder_count == 1
+        false | _     | _     -> SiteFail(line("agents.md is empty"))
+        true  | false | _     -> SiteFail(line("agents.md is not valid UTF-8"))
+        true  | true  | false -> SiteFail(line("expected exactly 1 {{AGENT_BRIEF}} placeholder in index.html"))
+        true  | true  | true  -> SitePass
+    end
+end
+
+export decision evaluate_css_policy(
+    has_escape: Bool,
+    has_import: Bool,
+    has_unapproved_url: Bool
+) -> SiteVerdict ! {}
+    return match has_escape | has_import | has_unapproved_url
+        true  | _     | _     -> SiteFail(line("CSS escapes are not allowed"))
+        false | true  | _     -> SiteFail(line("contains @import"))
+        false | false | true  -> SiteFail(line("references an unapproved CSS url/image function"))
+        false | false | false -> SitePass
+    end
+end
+
+export decision evaluate_fonts_css_policy(
+    has_escape: Bool,
+    has_import: Bool,
+    font_url_count: Range<0,1024>,
+    all_local_urls: Bool
+) -> SiteVerdict ! {}
+    return match has_escape | has_import | font_url_count == 0 | all_local_urls
+        true  | _     | _     | _     -> SiteFail(line("CSS escapes are not allowed in fonts.css"))
+        false | true  | _     | _     -> SiteFail(line("fonts.css contains @import"))
+        false | false | true  | _     -> SiteFail(line("fonts.css must reference local woff2 font files"))
+        false | false | false | false -> SiteFail(line("fonts.css contains unapproved url"))
+        false | false | false | true  -> SitePass
+    end
+end
+
+export decision evaluate_index_html(
+    has_placeholder: Bool,
+    has_unsafe_media: Bool,
+    has_inline_style: Bool,
+    has_external_img: Bool,
+    has_page_bindings: Bool,
+    has_world_mount: Bool,
+    assets_ok: Bool,
+    no_external_assets: Bool,
+    unique_ids: Bool,
+    required_ids_ok: Bool
+) -> SiteVerdict ! {}
+    if has_placeholder
+        return SiteFail(line("rendered index.html contains unresolved template placeholder"))
+    end
+    if has_unsafe_media
+        return SiteFail(line("rendered index.html contains unapproved media tag"))
+    end
+    if has_inline_style
+        return SiteFail(line("rendered index.html must not contain inline style attributes or <style> blocks"))
+    end
+    if has_external_img
+        return SiteFail(line("rendered index.html must not load external image URLs"))
+    end
+    if not has_page_bindings
+        return SiteFail(line("index.html must bind data-root, data-project, and data-page"))
+    end
+    if not has_world_mount
+        return SiteFail(line("index.html must bind data-world and data-cid-mount"))
+    end
+    if not assets_ok
+        return SiteFail(line("index.html missing required asset reference"))
+    end
+    if not no_external_assets
+        return SiteFail(line("index.html must not load external script or stylesheet URLs"))
+    end
+    if not unique_ids
+        return SiteFail(line("duplicate HTML id in index.html"))
+    end
+    if not required_ids_ok
+        return SiteFail(line("index.html missing required element id"))
+    end
+    return SitePass
+end
+
+export decision evaluate_engineering_html(
+    has_page_bindings: Bool,
+    has_inline_style: Bool,
+    loads_home_style: Bool,
+    assets_ok: Bool,
+    has_meta_desc: Bool,
+    has_canonical: Bool,
+    no_external_assets: Bool,
+    unique_ids: Bool,
+    has_loop_id: Bool,
+    plates_ok: Bool,
+    notes_ok: Bool
+) -> SiteVerdict ! {}
+    if not has_page_bindings
+        return SiteFail(line("engineering.html must bind data-root, data-project, and data-page"))
+    end
+    if has_inline_style
+        return SiteFail(line("engineering.html must not contain inline style attributes or <style> blocks"))
+    end
+    if loads_home_style
+        return SiteFail(line("engineering.html must not load homepage style.css"))
+    end
+    if not assets_ok
+        return SiteFail(line("engineering.html missing production asset reference"))
+    end
+    if not has_meta_desc
+        return SiteFail(line("engineering.html must include a meta description"))
+    end
+    if not has_canonical
+        return SiteFail(line("engineering.html must include canonical link"))
+    end
+    if not no_external_assets
+        return SiteFail(line("engineering.html must not load external script or stylesheet URLs"))
+    end
+    if not unique_ids
+        return SiteFail(line("duplicate HTML id in engineering.html"))
+    end
+    if not has_loop_id
+        return SiteFail(line("engineering.html missing required section id loop"))
+    end
+    if not plates_ok
+        return SiteFail(line("engineering.html missing blueprint plate"))
+    end
+    if not notes_ok
+        return SiteFail(line("engineering.html missing numbered note id"))
+    end
+    return SitePass
+end
+
+export decision evaluate_vercel_config(
+    valid_utf8: Bool,
+    valid_json: Bool,
+    no_trailing: Bool,
+    cmd_len: Range<0,65536>,
+    has_output_dir: Bool
+) -> SiteVerdict ! {}
+    return match valid_utf8 | valid_json | no_trailing | cmd_len <= 256 | has_output_dir
+        false | _     | _     | _     | _     -> SiteFail(line("vercel.json is not valid UTF-8"))
+        true  | false | _     | _     | _     -> SiteFail(line("invalid vercel.json"))
+        true  | true  | false | _     | _     -> SiteFail(line("unexpected trailing data in vercel.json"))
+        true  | true  | true  | false | _     -> SiteFail(line("buildCommand exceeds Vercel 256-char limit"))
+        true  | true  | true  | true  | false -> SiteFail(line("outputDirectory missing in vercel.json"))
+        true  | true  | true  | true  | true  -> SitePass
+    end
+end

@@ -3,6 +3,9 @@ package contract
 import (
 	"context"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/eventum/contract/internal/faripolicy"
 )
 
 // ReducerInputKind classifies explicit inputs folded by the pure workflow Reducer.
@@ -243,12 +246,20 @@ type ExecutorCapabilities struct {
 
 // SupportsVerifyLevel reports whether c advertises level.
 func (c ExecutorCapabilities) SupportsVerifyLevel(level VerifyLevel) bool {
-	for _, v := range c.VerifyLevels {
-		if v == level {
-			return true
-		}
+	req := string(level)
+	if !utf8.ValidString(req) || len(req) > 64 {
+		return false
 	}
-	return false
+	levels := make([]string, 0, len(c.VerifyLevels))
+	for _, v := range c.VerifyLevels {
+		s := string(v)
+		if !utf8.ValidString(s) || len(s) > 64 || len(levels) >= 16 {
+			continue
+		}
+		levels = append(levels, s)
+	}
+	ok, err := faripolicy.TrySupportsVerifyLevel(levels, req)
+	return err == nil && ok
 }
 
 // Command is the immutable dispatch payload passed to Executor.Start.

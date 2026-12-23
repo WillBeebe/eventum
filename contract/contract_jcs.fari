@@ -1,0 +1,1784 @@
+fari 5
+
+export application contract_jcs
+
+profile
+    name "eventum_contract_jcs"
+    max_loop_steps 8388608
+    max_alloc_bytes 67108864
+    max_call_depth 32
+end
+
+export arena JcsArena<JcsNode, 262144>
+export arena ChunkArena<ChunkNode, 524288>
+
+export record JcsNode
+    kind: UInt8
+    bool_val: Bool
+    int_val: Int64
+    str_val: Utf8<0, 4194304>
+    key: Utf8<0, 65536>
+    first_child: Option<Ref<JcsArena, JcsNode>>
+    last_child: Option<Ref<JcsArena, JcsNode>>
+    next_sibling: Option<Ref<JcsArena, JcsNode>>
+    parent: Option<Ref<JcsArena, JcsNode>>
+    depth: Int64
+    state: UInt8
+    pending_key: Utf8<0, 65536>
+end
+
+export record ChunkNode
+    text: Utf8<0, 4194304>
+    next: Option<Ref<ChunkArena, ChunkNode>>
+end
+
+export record JcsOptions
+    max_bytes: Int64
+    max_depth: Int64
+    reject_floats: Bool
+    require_safe_int: Bool
+    reject_duplicate_keys: Bool
+    ast_schema: Utf8<0, 32>
+end
+
+export record JcsOutcome
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 512>
+    canonical: Utf8<0, 4194304>
+end
+
+pure fn jcs_err(reason: Utf8<0, 64>, msg: Utf8<0, 512>) -> JcsOutcome
+    JcsOutcome { ok: false, reason: reason, message: msg, canonical: "" }
+end
+
+pure fn jcs_ok(canon: Utf8<0, 4194304>) -> JcsOutcome
+    JcsOutcome { ok: true, reason: "", message: "", canonical: canon }
+end
+
+pure fn empty_node(kind: UInt8, parent: Option<Ref<JcsArena, JcsNode>>, depth: Int64, state: UInt8) -> JcsNode
+    JcsNode {
+        kind: kind,
+        bool_val: false,
+        int_val: 0i64,
+        str_val: "",
+        key: "",
+        first_child: None<Ref<JcsArena, JcsNode>>,
+        last_child: None<Ref<JcsArena, JcsNode>>,
+        next_sibling: None<Ref<JcsArena, JcsNode>>,
+        parent: parent,
+        depth: depth,
+        state: state,
+        pending_key: ""
+    }
+end
+
+pure fn alloc_node(ar: Arena<JcsArena, JcsNode, 262144>, node: JcsNode) -> (Bool, Arena<JcsArena, JcsNode, 262144>, Option<Ref<JcsArena, JcsNode>>)
+    let r: Result<(Arena<JcsArena, JcsNode, 262144>, Ref<JcsArena, JcsNode>), Unit> = ar.alloc(node)
+    match r
+        Ok(p) -> (true, p.0, Some(p.1))
+        Err(_) -> (false, ar, None<Ref<JcsArena, JcsNode>>)
+    end
+end
+
+pure fn set_node(ar: Arena<JcsArena, JcsNode, 262144>, rf: Ref<JcsArena, JcsNode>, node: JcsNode) -> Arena<JcsArena, JcsNode, 262144>
+    let r: Result<Arena<JcsArena, JcsNode, 262144>, Unit> = ar.set(rf, node)
+    match r
+        Ok(nxt) -> nxt
+        Err(_) -> ar
+    end
+end
+
+pure fn alloc_chunk(ar: Arena<ChunkArena, ChunkNode, 524288>, txt: Utf8<0, 4194304>, nxt: Option<Ref<ChunkArena, ChunkNode>>) -> (Bool, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>)
+    let r: Result<(Arena<ChunkArena, ChunkNode, 524288>, Ref<ChunkArena, ChunkNode>), Unit> = ar.alloc(ChunkNode { text: txt, next: nxt })
+    match r
+        Ok(p) -> (true, p.0, Some(p.1))
+        Err(_) -> (false, ar, None<Ref<ChunkArena, ChunkNode>>)
+    end
+end
+
+pure fn is_json_ws(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+end
+
+pure fn skip_ws(s: Utf8<0, 4194304>, start: UInt64, limit: UInt64) -> UInt64
+    repeat max_iters 4194305 with p: UInt64 = start
+        if p >= limit then
+            break p
+        end
+        let b: UInt8 = s.byte_at(p).unwrap_or(0u8)
+        if !is_json_ws(b) then
+            break p
+        end
+        continue(p + 1u64)
+    end
+end
+
+pure fn is_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn hex_nibble(b: UInt8) -> Int64
+    if b >= 48u8 && b <= 57u8 then
+        ((b - 48u8) as Int64)
+    else
+        if b >= 97u8 && b <= 102u8 then
+            ((b - 87u8) as Int64)
+        else
+            if b >= 65u8 && b <= 70u8 then
+                ((b - 55u8) as Int64)
+            else
+                -1i64
+            end
+        end
+    end
+end
+
+pure fn nibble_hex_lower(v: UInt64) -> Utf8<1, 1>
+    match v
+        0u64 -> "0"
+        1u64 -> "1"
+        2u64 -> "2"
+        3u64 -> "3"
+        4u64 -> "4"
+        5u64 -> "5"
+        6u64 -> "6"
+        7u64 -> "7"
+        8u64 -> "8"
+        9u64 -> "9"
+        10u64 -> "a"
+        11u64 -> "b"
+        12u64 -> "c"
+        13u64 -> "d"
+        14u64 -> "e"
+        _ -> "f"
+    end
+end
+
+pure fn byte_hex_lower(b: UInt64) -> Utf8<2, 2>
+    let hi: Utf8<1, 1> = nibble_hex_lower((b / 16u64) % 16u64)
+    let lo: Utf8<1, 1> = nibble_hex_lower(b % 16u64)
+    hi.concat(lo)
+end
+
+pure fn read_hex4(s: Utf8<0, 4194304>, pos: UInt64, limit: UInt64) -> (Bool, UInt64, Utf8<0, 512>)
+    if pos + 4u64 > limit then
+        (false, 0u64, "truncated \\uXXXX escape")
+    else
+        let h0: Int64 = hex_nibble(s.byte_at(pos).unwrap_or(0u8))
+        let h1: Int64 = hex_nibble(s.byte_at(pos + 1u64).unwrap_or(0u8))
+        let h2: Int64 = hex_nibble(s.byte_at(pos + 2u64).unwrap_or(0u8))
+        let h3: Int64 = hex_nibble(s.byte_at(pos + 3u64).unwrap_or(0u8))
+        if h0 < 0i64 || h1 < 0i64 || h2 < 0i64 || h3 < 0i64 then
+            (false, 0u64, "invalid hex digit in \\uXXXX escape")
+        else
+            let val: UInt64 = ((h0 as UInt64) * 4096u64) + ((h1 as UInt64) * 256u64) + ((h2 as UInt64) * 16u64) + (h3 as UInt64)
+            (true, val, "")
+        end
+    end
+end
+
+pure fn encode_codepoint_utf8(cp: UInt64) -> Utf8<0, 4>
+    let h: Utf8<0, 8> = if cp <= 127u64 then
+        let h2: Utf8<2, 2> = byte_hex_lower(cp)
+        let hr: Result<Utf8<0, 8>, Unit> = h2.concat("")
+        match hr Ok(v) -> v Err(_) -> "00" end
+    else
+        if cp <= 2047u64 then
+            let b0: UInt64 = 192u64 + (cp / 64u64)
+            let b1: UInt64 = 128u64 + (cp % 64u64)
+            byte_hex_lower(b0).concat(byte_hex_lower(b1))
+        else
+            if cp <= 65535u64 then
+                let b0: UInt64 = 224u64 + (cp / 4096u64)
+                let b1: UInt64 = 128u64 + ((cp / 64u64) % 64u64)
+                let b2: UInt64 = 128u64 + (cp % 64u64)
+                byte_hex_lower(b0).concat(byte_hex_lower(b1)).concat(byte_hex_lower(b2))
+            else
+                let b0: UInt64 = 240u64 + (cp / 262144u64)
+                let b1: UInt64 = 128u64 + ((cp / 4096u64) % 64u64)
+                let b2: UInt64 = 128u64 + ((cp / 64u64) % 64u64)
+                let b3: UInt64 = 128u64 + (cp % 64u64)
+                byte_hex_lower(b0).concat(byte_hex_lower(b1)).concat(byte_hex_lower(b2)).concat(byte_hex_lower(b3))
+            end
+        end
+    end
+    let rb: Result<Bytes<0, 4>, Unit> = hex_decode(h)
+    match rb
+        Err(_) -> ""
+        Ok(bs) -> do
+            let rs: Result<Utf8<0, 4>, Unit> = from_bytes(bs)
+            match rs
+                Ok(str) -> str
+                Err(_) -> ""
+            end
+        end
+    end
+end
+
+pure fn next_utf8_utf16_step(s: Utf8<0, 65536>, idx: UInt64, limit: UInt64, pending: UInt64, has_pending: Bool) -> (Bool, UInt64, UInt64, UInt64, Bool)
+    if has_pending then
+        (true, pending, idx, 0u64, false)
+    else
+        if idx >= limit then
+            (false, 0u64, idx, 0u64, false)
+        else
+            let b0: UInt64 = (s.byte_at(idx).unwrap_or(0u8) as UInt64)
+            if b0 < 128u64 then
+                (true, b0, idx + 1u64, 0u64, false)
+            else
+                if b0 < 224u64 then
+                    let b1: UInt64 = (s.byte_at(idx + 1u64).unwrap_or(0u8) as UInt64)
+                    let cp: UInt64 = ((b0 - 192u64) * 64u64) + (b1 - 128u64)
+                    (true, cp, idx + 2u64, 0u64, false)
+                else
+                    if b0 < 240u64 then
+                        let b1: UInt64 = (s.byte_at(idx + 1u64).unwrap_or(0u8) as UInt64)
+                        let b2: UInt64 = (s.byte_at(idx + 2u64).unwrap_or(0u8) as UInt64)
+                        let cp: UInt64 = ((b0 - 224u64) * 4096u64) + ((b1 - 128u64) * 64u64) + (b2 - 128u64)
+                        (true, cp, idx + 3u64, 0u64, false)
+                    else
+                        let b1: UInt64 = (s.byte_at(idx + 1u64).unwrap_or(0u8) as UInt64)
+                        let b2: UInt64 = (s.byte_at(idx + 2u64).unwrap_or(0u8) as UInt64)
+                        let b3: UInt64 = (s.byte_at(idx + 3u64).unwrap_or(0u8) as UInt64)
+                        let cp: UInt64 = ((b0 - 240u64) * 262144u64) + ((b1 - 128u64) * 4096u64) + ((b2 - 128u64) * 64u64) + (b3 - 128u64)
+                        let adj: UInt64 = cp - 65536u64
+                        let hi: UInt64 = 55296u64 + (adj / 1024u64)
+                        let lo: UInt64 = 56320u64 + (adj % 1024u64)
+                        (true, hi, idx + 4u64, lo, true)
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn compare_utf16(a: Utf8<0, 65536>, b: Utf8<0, 65536>) -> Int8
+    if str_eq(a, b) then
+        0i8
+    else
+        let la: UInt64 = a.byte_len()
+        let lb: UInt64 = b.byte_len()
+        let min_l: UInt64 = if la < lb then la else lb end
+        let diff_p: UInt64 = repeat max_iters 65537 with i: UInt64 = 0u64
+            if i >= min_l then
+                break i
+            end
+            let ba: UInt8 = a.byte_at(i).unwrap_or(0u8)
+            let bb: UInt8 = b.byte_at(i).unwrap_or(0u8)
+            if ba >= 128u8 || bb >= 128u8 || ba != bb then
+                break i
+            end
+            continue(i + 1u64)
+        end
+        if diff_p == min_l then
+            if la < lb then -1i8 else 1i8 end
+        else
+            let ba: UInt8 = a.byte_at(diff_p).unwrap_or(0u8)
+            let bb: UInt8 = b.byte_at(diff_p).unwrap_or(0u8)
+            if ba < 128u8 && bb < 128u8 then
+                if ba < bb then -1i8 else 1i8 end
+            else
+                repeat max_iters 131080 with ia: UInt64 = diff_p, ib: UInt64 = diff_p, pa: UInt64 = 0u64, ha: Bool = false, pb: UInt64 = 0u64, hb: Bool = false
+                    let sa: (Bool, UInt64, UInt64, UInt64, Bool) = next_utf8_utf16_step(a, ia, la, pa, ha)
+                    let sb: (Bool, UInt64, UInt64, UInt64, Bool) = next_utf8_utf16_step(b, ib, lb, pb, hb)
+                    if !sa.0 && !sb.0 then
+                        break 0i8
+                    end
+                    if !sa.0 then
+                        break -1i8
+                    end
+                    if !sb.0 then
+                        break 1i8
+                    end
+                    if sa.1 < sb.1 then
+                        break -1i8
+                    end
+                    if sa.1 > sb.1 then
+                        break 1i8
+                    end
+                    continue(sa.2, sb.2, sa.3, sa.4, sb.3, sb.4)
+                end
+            end
+        end
+    end
+end
+
+pure fn parse_json_escape(s: Utf8<0, 4194304>, esc_pos: UInt64, limit: UInt64, acc1: Utf8<0, 4194304>) -> (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>)
+    if esc_pos >= limit then
+        (false, esc_pos, "", "invalid_json", "unterminated escape sequence in string")
+    else
+        let esc: UInt8 = s.byte_at(esc_pos).unwrap_or(0u8)
+        if esc == 34u8 || esc == 92u8 || esc == 47u8 || esc == 98u8 || esc == 102u8 || esc == 110u8 || esc == 114u8 || esc == 116u8 then
+            let esc_ch: Utf8<0, 4> = if esc == 34u8 then
+                "\""
+            else
+                if esc == 92u8 then
+                    "\\"
+                else
+                    if esc == 47u8 then
+                        "/"
+                    else
+                        if esc == 98u8 then
+                            encode_codepoint_utf8(8u64)
+                        else
+                            if esc == 102u8 then
+                                encode_codepoint_utf8(12u64)
+                            else
+                                if esc == 110u8 then
+                                    "\n"
+                                else
+                                    if esc == 114u8 then
+                                        "\r"
+                                    else
+                                        "\t"
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            let acc2_r: Result<Utf8<0, 4194304>, Unit> = acc1.concat(esc_ch)
+            let acc2: Utf8<0, 4194304> = match acc2_r Ok(v) -> v Err(_) -> acc1 end
+            (true, esc_pos + 1u64, acc2, "", "")
+        else
+            if esc == 117u8 then
+                let hx1: (Bool, UInt64, Utf8<0, 512>) = read_hex4(s, esc_pos + 1u64, limit)
+                if !hx1.0 then
+                    (false, esc_pos + 1u64, "", "invalid_json", hx1.2)
+                else
+                    let u1: UInt64 = hx1.1
+                    let after1: UInt64 = esc_pos + 5u64
+                    if u1 >= 55296u64 && u1 <= 57343u64 then
+                        if u1 > 56319u64 then
+                            (false, after1, "", "invalid_utf8", "unpaired low UTF-16 surrogate")
+                        else
+                            if after1 + 6u64 > limit || s.byte_at(after1).unwrap_or(0u8) != 92u8 || s.byte_at(after1 + 1u64).unwrap_or(0u8) != 117u8 then
+                                (false, after1, "", "invalid_utf8", "unpaired high UTF-16 surrogate")
+                            else
+                                let hx2: (Bool, UInt64, Utf8<0, 512>) = read_hex4(s, after1 + 2u64, limit)
+                                if !hx2.0 then
+                                    (false, after1 + 2u64, "", "invalid_json", hx2.2)
+                                else
+                                    let u2: UInt64 = hx2.1
+                                    if u2 < 56320u64 || u2 > 57343u64 then
+                                        (false, after1 + 6u64, "", "invalid_utf8", "invalid low UTF-16 surrogate")
+                                    else
+                                        let cp: UInt64 = 65536u64 + ((u1 - 55296u64) * 1024u64) + (u2 - 56320u64)
+                                        let uch: Utf8<0, 4> = encode_codepoint_utf8(cp)
+                                        let acc2_r: Result<Utf8<0, 4194304>, Unit> = acc1.concat(uch)
+                                        let acc2: Utf8<0, 4194304> = match acc2_r Ok(v) -> v Err(_) -> acc1 end
+                                        (true, after1 + 6u64, acc2, "", "")
+                                    end
+                                end
+                            end
+                        end
+                    else
+                        let uch: Utf8<0, 4> = encode_codepoint_utf8(u1)
+                        let acc2_r: Result<Utf8<0, 4194304>, Unit> = acc1.concat(uch)
+                        let acc2: Utf8<0, 4194304> = match acc2_r Ok(v) -> v Err(_) -> acc1 end
+                        (true, after1, acc2, "", "")
+                    end
+                end
+            else
+                (false, esc_pos + 1u64, "", "invalid_json", "invalid escape sequence")
+            end
+        end
+    end
+end
+
+pure fn parse_json_string(s: Utf8<0, 4194304>, open_pos: UInt64, limit: UInt64) -> (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>)
+    let pos0: UInt64 = open_pos + 1u64
+    let fast_p: (Bool, UInt64, Utf8<0, 64>, Utf8<0, 512>) = repeat max_iters 4194305 with p: UInt64 = pos0
+        if p >= limit then
+            break (false, p, "invalid_json", "unterminated JSON string")
+        end
+        let b: UInt8 = s.byte_at(p).unwrap_or(0u8)
+        if b == 34u8 || b == 92u8 then
+            break (true, p, "", "")
+        end
+        if b < 32u8 then
+            break (false, p, "invalid_json", "unescaped control character in string")
+        end
+        continue(p + 1u64)
+    end
+    if !fast_p.0 then
+        (false, fast_p.1, "", fast_p.2, fast_p.3)
+    else
+        let stop_p: UInt64 = fast_p.1
+        if s.byte_at(stop_p).unwrap_or(0u8) == 34u8 then
+            let seg_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(pos0, stop_p)
+            let seg: Utf8<0, 4194304> = match seg_r Ok(v) -> v Err(_) -> "" end
+            (true, stop_p + 1u64, seg, "", "")
+        else
+            let pre_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(pos0, stop_p)
+            let pre: Utf8<0, 4194304> = match pre_r Ok(v) -> v Err(_) -> "" end
+            let esc0: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>) = parse_json_escape(s, stop_p + 1u64, limit, pre)
+            if !esc0.0 then
+                (false, esc0.1, "", esc0.3, esc0.4)
+            else
+                repeat max_iters 4194305 with p: UInt64 = esc0.1, seg_start: UInt64 = esc0.1, acc: Utf8<0, 4194304> = esc0.2
+                    if p >= limit then
+                        break (false, p, "", "invalid_json", "unterminated JSON string")
+                    end
+                    let b: UInt8 = s.byte_at(p).unwrap_or(0u8)
+                    if b == 34u8 then
+                        let seg_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(seg_start, p)
+                        let seg: Utf8<0, 4194304> = match seg_r Ok(v) -> v Err(_) -> "" end
+                        let final_r: Result<Utf8<0, 4194304>, Unit> = acc.concat(seg)
+                        let final_s: Utf8<0, 4194304> = match final_r Ok(v) -> v Err(_) -> acc end
+                        break (true, p + 1u64, final_s, "", "")
+                    end
+                    if b < 32u8 then
+                        break (false, p, "", "invalid_json", "unescaped control character in string")
+                    end
+                    let nxt_st: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>, UInt64) = if b == 92u8 then
+                        let seg_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(seg_start, p)
+                        let seg: Utf8<0, 4194304> = match seg_r Ok(v) -> v Err(_) -> "" end
+                        let acc_r: Result<Utf8<0, 4194304>, Unit> = acc.concat(seg)
+                        let acc1: Utf8<0, 4194304> = match acc_r Ok(v) -> v Err(_) -> acc end
+                        let er: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>) = parse_json_escape(s, p + 1u64, limit, acc1)
+                        (er.0, er.1, er.2, er.3, er.4, er.1)
+                    else
+                        (true, p + 1u64, acc, "", "", seg_start)
+                    end
+                    if !nxt_st.0 then
+                        break (false, nxt_st.1, "", nxt_st.3, nxt_st.4)
+                    end
+                    continue(nxt_st.1, nxt_st.5, nxt_st.2)
+                end
+            end
+        end
+    end
+end
+
+pure fn parse_json_number(s: Utf8<0, 4194304>, start: UInt64, limit: UInt64, opts: JcsOptions) -> (Bool, UInt64, Int64, Utf8<0, 64>, Utf8<0, 512>)
+    let neg: Bool = start < limit && s.byte_at(start).unwrap_or(0u8) == 45u8
+    let p0: UInt64 = if neg then start + 1u64 else start end
+    if p0 >= limit then
+        (false, p0, 0i64, "invalid_json", "dangling '-' in number")
+    else
+        let first: UInt8 = s.byte_at(p0).unwrap_or(0u8)
+        if !is_digit(first) then
+            (false, p0, 0i64, "invalid_json", "invalid number")
+        else
+            let int_scan: (Bool, UInt64, Utf8<0, 64>, Utf8<0, 512>) = if first == 48u8 then
+                let nxt: UInt64 = p0 + 1u64
+                if nxt < limit && is_digit(s.byte_at(nxt).unwrap_or(0u8)) then
+                    (false, nxt, "invalid_json", "leading zeros are forbidden in JSON numbers")
+                else
+                    (true, nxt, "", "")
+                end
+            else
+                repeat max_iters 4097 with p: UInt64 = p0
+                    if p >= limit || !is_digit(s.byte_at(p).unwrap_or(0u8)) then
+                        break (true, p, "", "")
+                    end
+                    continue(p + 1u64)
+                end
+            end
+            if !int_scan.0 then
+                (false, int_scan.1, 0i64, int_scan.2, int_scan.3)
+            else
+                let int_end: UInt64 = int_scan.1
+                let frac_scan: (Bool, Bool, UInt64, Utf8<0, 64>, Utf8<0, 512>) = if int_end < limit && s.byte_at(int_end).unwrap_or(0u8) == 46u8 then
+                    let fstart: UInt64 = int_end + 1u64
+                    let fend: UInt64 = repeat max_iters 4097 with p: UInt64 = fstart
+                        if p >= limit || !is_digit(s.byte_at(p).unwrap_or(0u8)) then break p end
+                        continue(p + 1u64)
+                    end
+                    if fend == fstart then
+                        (false, true, fend, "invalid_json", "missing fractional digits after '.'")
+                    else
+                        (true, true, fend, "", "")
+                    end
+                else
+                    (true, false, int_end, "", "")
+                end
+                if !frac_scan.0 then
+                    (false, frac_scan.2, 0i64, frac_scan.3, frac_scan.4)
+                else
+                    let fpos: UInt64 = frac_scan.2
+                    let exp_scan: (Bool, Bool, UInt64, Utf8<0, 64>, Utf8<0, 512>) = if fpos < limit && (s.byte_at(fpos).unwrap_or(0u8) == 101u8 || s.byte_at(fpos).unwrap_or(0u8) == 69u8) then
+                        let ep0: UInt64 = fpos + 1u64
+                        let ep1: UInt64 = if ep0 < limit && (s.byte_at(ep0).unwrap_or(0u8) == 43u8 || s.byte_at(ep0).unwrap_or(0u8) == 45u8) then ep0 + 1u64 else ep0 end
+                        let eend: UInt64 = repeat max_iters 4097 with p: UInt64 = ep1
+                            if p >= limit || !is_digit(s.byte_at(p).unwrap_or(0u8)) then break p end
+                            continue(p + 1u64)
+                        end
+                        if eend == ep1 then
+                            (false, true, eend, "invalid_json", "missing exponent digits")
+                        else
+                            (true, true, eend, "", "")
+                        end
+                    else
+                        (true, false, fpos, "", "")
+                    end
+                    if !exp_scan.0 then
+                        (false, exp_scan.2, 0i64, exp_scan.3, exp_scan.4)
+                    else
+                        if frac_scan.1 || exp_scan.1 then
+                            let msg: Utf8<0, 512> = if opts.reject_floats then "floating-point number is not permitted" else "floating-point number is unsupported in v1 contract" end
+                            (false, exp_scan.2, 0i64, "float_not_allowed", msg)
+                        else
+                            if neg && int_end == p0 + 1u64 && first == 48u8 then
+                                (true, exp_scan.2, 0i64, "", "")
+                            else
+                                let parsed: (Bool, Int64) = repeat max_iters 64 with k: UInt64 = p0, acc: Int64 = 0i64
+                                    if k >= int_end then
+                                        break (true, acc)
+                                    end
+                                    let d: Int64 = ((s.byte_at(k).unwrap_or(0u8) - 48u8) as Int64)
+                                    if neg then
+                                        if acc < -922337203685477580i64 || (acc == -922337203685477580i64 && d > 8i64) then
+                                            break (false, 0i64)
+                                        end
+                                        continue(k + 1u64, acc * 10i64 - d)
+                                    else
+                                        if acc > 922337203685477580i64 || (acc == 922337203685477580i64 && d > 7i64) then
+                                            break (false, 0i64)
+                                        end
+                                        continue(k + 1u64, acc * 10i64 + d)
+                                    end
+                                end
+                                if !parsed.0 then
+                                    (false, exp_scan.2, 0i64, "int_out_of_range", "integer out of int64 range")
+                                else
+                                    if opts.require_safe_int && (parsed.1 < -9007199254740991i64 || parsed.1 > 9007199254740991i64) then
+                                        (false, exp_scan.2, 0i64, "int_out_of_range", "integer outside exact JSON interoperable range")
+                                    else
+                                        (true, exp_scan.2, parsed.1, "", "")
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn escape_jcs_step(s: Utf8<0, 4194304>, i: UInt64, seg_start: UInt64, acc: Utf8<0, 4194304>) -> (UInt64, Utf8<0, 4194304>)
+    let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+    if b == 34u8 || b == 92u8 || b < 32u8 then
+        let seg_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(seg_start, i)
+        let seg: Utf8<0, 4194304> = match seg_r Ok(v) -> v Err(_) -> "" end
+        let r1: Result<Utf8<0, 4194304>, Unit> = acc.concat(seg)
+        let s1: Utf8<0, 4194304> = match r1 Ok(v) -> v Err(_) -> acc end
+        let u00: Utf8<0, 6> = "\\u00"
+        let u00_r: Result<Utf8<0, 8>, Unit> = u00.concat(byte_hex_lower((b as UInt64)))
+        let u00_s: Utf8<0, 8> = match u00_r Ok(v) -> v Err(_) -> "\\u0000" end
+        let repl: Utf8<0, 8> = if b == 34u8 then
+            "\\\""
+        else
+            if b == 92u8 then
+                "\\\\"
+            else
+                if b == 8u8 then
+                    "\\b"
+                else
+                    if b == 12u8 then
+                        "\\f"
+                    else
+                        if b == 10u8 then
+                            "\\n"
+                        else
+                            if b == 13u8 then
+                                "\\r"
+                            else
+                                if b == 9u8 then
+                                    "\\t"
+                                else
+                                    u00_s
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        let r2: Result<Utf8<0, 4194304>, Unit> = s1.concat(repl)
+        let s2: Utf8<0, 4194304> = match r2 Ok(v) -> v Err(_) -> s1 end
+        (i + 1u64, s2)
+    else
+        (seg_start, acc)
+    end
+end
+
+pure fn escape_jcs_string(s: Utf8<0, 4194304>) -> Utf8<0, 4194304>
+    let n: UInt64 = s.byte_len()
+    let esc_pos: UInt64 = repeat max_iters 4194305 with i: UInt64 = 0u64
+        if i >= n then
+            break i
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if b == 34u8 || b == 92u8 || b < 32u8 then
+            break i
+        end
+        continue(i + 1u64)
+    end
+    if esc_pos == n then
+        let r1: Result<Utf8<0, 4194304>, Unit> = "\"".concat(s)
+        let s1: Utf8<0, 4194304> = match r1 Ok(v) -> v Err(_) -> "\"" end
+        let r2: Result<Utf8<0, 4194304>, Unit> = s1.concat("\"")
+        match r2 Ok(v) -> v Err(_) -> s1 end
+    else
+        let pre_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(0u64, esc_pos)
+        let pre: Utf8<0, 4194304> = match pre_r Ok(v) -> v Err(_) -> "" end
+        let init_r: Result<Utf8<0, 4194304>, Unit> = "\"".concat(pre)
+        let init_acc: Utf8<0, 4194304> = match init_r Ok(v) -> v Err(_) -> "\"" end
+        let esc_res: Utf8<0, 4194304> = repeat max_iters 4194305 with i: UInt64 = esc_pos, seg_start: UInt64 = esc_pos, acc: Utf8<0, 4194304> = init_acc
+            if i >= n then
+                let tail_r: Result<Utf8<0, 4194304>, Unit> = s.byte_slice(seg_start, i)
+                let tail: Utf8<0, 4194304> = match tail_r Ok(v) -> v Err(_) -> "" end
+                let r1: Result<Utf8<0, 4194304>, Unit> = acc.concat(tail)
+                let s1: Utf8<0, 4194304> = match r1 Ok(v) -> v Err(_) -> acc end
+                let r2: Result<Utf8<0, 4194304>, Unit> = s1.concat("\"")
+                break match r2 Ok(v) -> v Err(_) -> s1 end
+            end
+            let nx: (UInt64, Utf8<0, 4194304>) = escape_jcs_step(s, i, seg_start, acc)
+            continue(i + 1u64, nx.0, nx.1)
+        end
+        esc_res
+    end
+end
+
+pure fn int64_to_json_str(v: Int64) -> Utf8<0, 32>
+    if v == 0i64 then
+        "0"
+    else
+        let is_neg: Bool = v < 0i64
+        let dig_chars: Utf8<0, 32> = repeat max_iters 24 with cur: Int64 = v, acc: Utf8<0, 32> = ""
+            if cur == 0i64 then
+                break acc
+            end
+            let rem: Int64 = cur % 10i64
+            let d: UInt64 = ((if rem < 0i64 then -rem else rem end) as UInt64)
+            let ch: Utf8<1, 1> = nibble_hex_lower(d)
+            let r: Result<Utf8<0, 32>, Unit> = ch.concat(acc)
+            let next_a: Utf8<0, 32> = match r Ok(x) -> x Err(_) -> acc end
+            continue(cur / 10i64, next_a)
+        end
+        if is_neg then
+            let r: Result<Utf8<0, 32>, Unit> = "-".concat(dig_chars)
+            match r Ok(x) -> x Err(_) -> dig_chars end
+        else
+            dig_chars
+        end
+    end
+end
+
+pure fn attach_sorted_member(
+    ar: Arena<JcsArena, JcsNode, 262144>,
+    parent_ref: Ref<JcsArena, JcsNode>,
+    child_ref: Ref<JcsArena, JcsNode>,
+    key_str: Utf8<0, 65536>,
+    reject_dup: Bool
+) -> (Bool, Arena<JcsArena, JcsNode, 262144>, Utf8<0, 64>, Utf8<0, 512>)
+    match ar.get(parent_ref)
+        None -> (false, ar, "invalid_json", "internal parent ref error")
+        Some(p_node) -> do
+            if p_node.kind == 4u8 then
+                # Array: append to end in O(1)
+                let ar1: Arena<JcsArena, JcsNode, 262144> = match p_node.last_child
+                    None -> set_node(ar, parent_ref, JcsNode { ..p_node, first_child: Some(child_ref), last_child: Some(child_ref) })
+                    Some(last_r) -> do
+                        let ar_l: Arena<JcsArena, JcsNode, 262144> = match ar.get(last_r)
+                            None -> ar
+                            Some(ln) -> set_node(ar, last_r, JcsNode { ..ln, next_sibling: Some(child_ref) })
+                        end
+                        set_node(ar_l, parent_ref, JcsNode { ..p_node, last_child: Some(child_ref) })
+                    end
+                end
+                (true, ar1, "", "")
+            else
+                # Object: walk sorted linked list, reject dup if reject_dup, insert in UTF-16 order
+                let c_init: JcsNode = match ar.get(child_ref)
+                    None -> empty_node(0u8, Some(parent_ref), p_node.depth + 1i64, 0u8)
+                    Some(cn) -> cn
+                end
+                let walk: (Bool, Option<Ref<JcsArena, JcsNode>>, Option<Ref<JcsArena, JcsNode>>) = repeat max_iters 262144 with prev_opt: Option<Ref<JcsArena, JcsNode>> = None<Ref<JcsArena, JcsNode>>, cur_opt: Option<Ref<JcsArena, JcsNode>> = p_node.first_child
+                    let cur_info: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = match cur_opt
+                        None -> (false, child_ref, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+                        Some(cr) -> match ar.get(cr)
+                            None -> (false, cr, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+                            Some(cn) -> (true, cr, cn)
+                        end
+                    end
+                    if !cur_info.0 then
+                        break (false, prev_opt, None<Ref<JcsArena, JcsNode>>)
+                    end
+                    let cmp: Int8 = compare_utf16(cur_info.2.key, key_str)
+                    if cmp == 0i8 && reject_dup then
+                        break (true, prev_opt, Some(cur_info.1))
+                    end
+                    if cmp > 0i8 then
+                        break (false, prev_opt, Some(cur_info.1))
+                    end
+                    continue(Some(cur_info.1), cur_info.2.next_sibling)
+                end
+                if walk.0 then
+                    (false, ar, "duplicate_key", "duplicate JSON object key")
+                else
+                    let ar1: Arena<JcsArena, JcsNode, 262144> = set_node(ar, child_ref, JcsNode { ..c_init, key: key_str, next_sibling: walk.2 })
+                    let ar2: Arena<JcsArena, JcsNode, 262144> = match walk.1
+                        None -> do
+                            let nxt_last: Option<Ref<JcsArena, JcsNode>> = match walk.2
+                                None -> Some(child_ref)
+                                Some(_) -> p_node.last_child
+                            end
+                            set_node(ar1, parent_ref, JcsNode { ..p_node, first_child: Some(child_ref), last_child: nxt_last })
+                        end
+                        Some(prev_r) -> do
+                            let pn: JcsNode = match ar1.get(prev_r)
+                                None -> empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8)
+                                Some(v) -> v
+                            end
+                            let ar_p: Arena<JcsArena, JcsNode, 262144> = set_node(ar1, prev_r, JcsNode { ..pn, next_sibling: Some(child_ref) })
+                            match walk.2
+                                None -> set_node(ar_p, parent_ref, JcsNode { ..p_node, last_child: Some(child_ref) })
+                                Some(_) -> ar_p
+                            end
+                        end
+                    end
+                    (true, ar2, "", "")
+                end
+            end
+        end
+    end
+end
+
+pure fn find_member(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>) -> Option<Ref<JcsArena, JcsNode>>
+    match ar.get(obj_r)
+        None -> None<Ref<JcsArena, JcsNode>>
+        Some(obj) -> if obj.kind != 5u8 then
+            None<Ref<JcsArena, JcsNode>>
+        else
+            repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = obj.first_child
+                let cur_info: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = match cur_opt
+                    None -> (false, obj_r, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+                    Some(cr) -> match ar.get(cr)
+                        None -> (false, cr, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+                        Some(cn) -> (true, cr, cn)
+                    end
+                end
+                if !cur_info.0 then
+                    break None<Ref<JcsArena, JcsNode>>
+                end
+                if str_eq(cur_info.2.key, key) then
+                    break Some(cur_info.1)
+                end
+                continue(cur_info.2.next_sibling)
+            end
+        end
+    end
+end
+
+pure fn has_member(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>) -> Bool
+    find_member(ar, obj_r, key).is_some()
+end
+
+pure fn is_nonempty_str_member(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>) -> Bool
+    match find_member(ar, obj_r, key)
+        None -> true
+        Some(mr) -> match ar.get(mr)
+            None -> false
+            Some(mn) -> mn.kind == 3u8 && mn.str_val.byte_len() > 0u64
+        end
+    end
+end
+
+pure fn check_int_min_if_present(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>, min_v: Int64) -> Bool
+    match find_member(ar, obj_r, key)
+        None -> true
+        Some(mr) -> match ar.get(mr)
+            None -> false
+            Some(mn) -> mn.kind == 2u8 && mn.int_val >= min_v
+        end
+    end
+end
+
+pure fn check_int_range_if_present(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>, min_v: Int64, max_v: Int64) -> Bool
+    match find_member(ar, obj_r, key)
+        None -> true
+        Some(mr) -> match ar.get(mr)
+            None -> false
+            Some(mn) -> mn.kind == 2u8 && mn.int_val >= min_v && mn.int_val <= max_v
+        end
+    end
+end
+
+pure fn ast_err(reason: Utf8<0, 64>, msg: Utf8<0, 512>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    (false, reason, msg)
+end
+
+pure fn ast_ok() -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    (true, "", "")
+end
+
+pure fn validate_event_ast(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if !is_nonempty_str_member(ar, root, "subject") then
+        ast_err("invalid_id", "event subject must be a non-empty string when present")
+    else
+        if !is_nonempty_str_member(ar, root, "correlation") then
+            ast_err("invalid_id", "event correlation must be a non-empty string when present")
+        else
+            ast_ok()
+        end
+    end
+end
+
+pure fn step_elem(ar: Arena<JcsArena, JcsNode, 262144>, cur_opt: Option<Ref<JcsArena, JcsNode>>, fallback_r: Ref<JcsArena, JcsNode>) -> (Bool, Ref<JcsArena, JcsNode>, JcsNode)
+    match cur_opt
+        None -> (false, fallback_r, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+        Some(cr) -> match ar.get(cr)
+            None -> (false, cr, empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8))
+            Some(cn) -> (true, cr, cn)
+        end
+    end
+end
+
+pure fn array_first_child(ar: Arena<JcsArena, JcsNode, 262144>, obj_r: Ref<JcsArena, JcsNode>, key: Utf8<0, 256>) -> Option<Ref<JcsArena, JcsNode>>
+    match find_member(ar, obj_r, key)
+        None -> None<Ref<JcsArena, JcsNode>>
+        Some(ar_r) -> match ar.get(ar_r)
+            None -> None<Ref<JcsArena, JcsNode>>
+            Some(an) -> if an.kind == 4u8 then an.first_child else None<Ref<JcsArena, JcsNode>> end
+        end
+    end
+end
+
+pure fn check_reg_targets(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "targets")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !is_nonempty_str_member(ar, cr, "adapter") || !is_nonempty_str_member(ar, cr, "content_digest") || !is_nonempty_str_member(ar, cr, "effect_mode") || !is_nonempty_str_member(ar, cr, "remote_peer") then
+            break ast_err("invalid_registry", "target optional string field must be non-empty when present")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_reg_graphs(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "graphs")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !check_int_min_if_present(ar, cr, "epoch", 1i64) then
+            break ast_err("invalid_registry", "graph epoch must be >= 1")
+        end
+        if !check_int_min_if_present(ar, cr, "sweep_interval_s", 1i64) then
+            break ast_err("invalid_duration", "graph sweep_interval_s must be >= 1")
+        end
+        if !is_nonempty_str_member(ar, cr, "expected_identity") then
+            break ast_err("invalid_id", "graph expected_identity must be non-empty when present")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_reg_workflow_steps(ar: Arena<JcsArena, JcsNode, 262144>, wf_r: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with s_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, wf_r, "steps")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, s_opt, wf_r)
+        if !st.0 then
+            break ast_ok()
+        end
+        let sr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, sr, "id") || !has_member(ar, sr, "target") || !has_member(ar, sr, "input") || !has_member(ar, sr, "after") then
+            break ast_err("invalid_registry", "workflow step missing required field")
+        end
+        if !check_int_min_if_present(ar, sr, "attempts", 1i64) then
+            break ast_err("invalid_registry", "workflow step attempts must be >= 1")
+        end
+        if !check_int_min_if_present(ar, sr, "deadline_s", 1i64) then
+            break ast_err("invalid_duration", "workflow step deadline_s must be >= 1")
+        end
+        let rf_ok: Bool = match find_member(ar, sr, "requires_fresh")
+            None -> true
+            Some(rfr) -> match ar.get(rfr)
+                None -> true
+                Some(rfn) -> if rfn.kind != 5u8 then true else check_int_min_if_present(ar, rfr, "wait_deadline_s", 1i64) end
+            end
+        end
+        if !rf_ok then
+            break ast_err("invalid_duration", "workflow step requires_fresh.wait_deadline_s must be >= 1")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_reg_workflows(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "workflows")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        let sch_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = match find_member(ar, cr, "schedule")
+            None -> ast_ok()
+            Some(sr) -> match ar.get(sr)
+                None -> ast_ok()
+                Some(sn) -> if sn.kind != 5u8 then
+                    ast_ok()
+                else
+                    if has_member(ar, sr, "at") && (has_member(ar, sr, "misfire") || has_member(ar, sr, "catch_up_limit")) then
+                        ast_err("invalid_cron", "schedule with 'at' must not set misfire or catch_up_limit")
+                    else
+                        if !check_int_range_if_present(ar, sr, "catch_up_limit", 1i64, 100i64) then
+                            ast_err("invalid_cron", "schedule.catch_up_limit out of [1, 100]")
+                        else
+                            ast_ok()
+                        end
+                    end
+                end
+            end
+        end
+        if !sch_v.0 then
+            break sch_v
+        end
+        let sts_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_reg_workflow_steps(ar, cr)
+        if !sts_v.0 then
+            break sts_v
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_reg_maintenance(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "maintenance")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !check_int_min_if_present(ar, cr, "concurrency", 1i64) then
+            break ast_err("invalid_registry", "maintenance.concurrency must be >= 1")
+        end
+        if !is_nonempty_str_member(ar, cr, "verify") then
+            break ast_err("verify_level_insufficient", "maintenance.verify must be non-empty when present")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_reg_peers(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "peers")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, cr, "id") || !has_member(ar, cr, "audience") || !has_member(ar, cr, "export_topics") then
+            break ast_err("invalid_registry", "peer missing required field")
+        end
+        if !check_int_range_if_present(ar, cr, "max_hops", 1i64, 16i64) then
+            break ast_err("invalid_registry", "peer max_hops out of [1, 16]")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn validate_registry_ast(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if !has_member(ar, root, "targets") then
+        ast_err("invalid_registry", "registry targets field is required")
+    else
+        let lim_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = match find_member(ar, root, "limits")
+            None -> ast_ok()
+            Some(lr) -> do
+                let ok_ints: Bool = check_int_min_if_present(ar, lr, "active", 1i64) && check_int_min_if_present(ar, lr, "daily_starts", 1i64) && check_int_min_if_present(ar, lr, "root_starts", 1i64) && check_int_min_if_present(ar, lr, "depth", 1i64) && check_int_min_if_present(ar, lr, "max_steps", 1i64) && check_int_min_if_present(ar, lr, "max_pending_deliveries", 1i64) && check_int_min_if_present(ar, lr, "max_journal_bytes", 65536i64)
+                if ok_ints then ast_ok() else ast_err("invalid_registry", "registry limits integer below minimum") end
+            end
+        end
+        if !lim_v.0 then
+            lim_v
+        else
+            let t_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_reg_targets(ar, root)
+            if !t_v.0 then
+                t_v
+            else
+                let g_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_reg_graphs(ar, root)
+                if !g_v.0 then
+                    g_v
+                else
+                    let w_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_reg_workflows(ar, root)
+                    if !w_v.0 then
+                        w_v
+                    else
+                        let m_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_reg_maintenance(ar, root)
+                        if !m_v.0 then
+                            m_v
+                        else
+                            check_reg_peers(ar, root)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn check_scen_claims(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with c_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "claims")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, c_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, cr, "id") || !has_member(ar, cr, "revision") || !has_member(ar, cr, "deps") || !has_member(ar, cr, "ttl_s") then
+            break ast_err("invalid_scenario", "scenario claim missing required field")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_scen_steps(ar: Arena<JcsArena, JcsNode, 262144>, case_r: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with s_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, case_r, "steps")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, s_opt, case_r)
+        if !st.0 then
+            break ast_ok()
+        end
+        let sr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, sr, "do") || !has_member(ar, sr, "expect") then
+            break ast_err("invalid_scenario", "scenario step missing required field")
+        end
+        if !check_int_min_if_present(ar, sr, "seconds", 1i64) then
+            break ast_err("invalid_duration", "scenario step seconds must be >= 1")
+        end
+        if !is_nonempty_str_member(ar, sr, "crash") then
+            break ast_err("invalid_scenario", "scenario step crash must be non-empty when present")
+        end
+        let exp_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = match find_member(ar, sr, "expect")
+            None -> ast_ok()
+            Some(er) -> match ar.get(er)
+                None -> ast_ok()
+                Some(en) -> if en.kind != 5u8 then
+                    ast_ok()
+                else
+                    if !has_member(ar, er, "starts") then
+                        ast_err("invalid_scenario", "scenario step expect missing starts")
+                    else
+                        if !is_nonempty_str_member(ar, er, "workflow") || !is_nonempty_str_member(ar, er, "outcome") then
+                            ast_err("invalid_scenario", "scenario step expect optional string must be non-empty")
+                        else
+                            ast_ok()
+                        end
+                    end
+                end
+            end
+        end
+        if !exp_v.0 then
+            break exp_v
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn check_scen_cases(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with c_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "cases")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, c_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, cr, "id") || !has_member(ar, cr, "steps") then
+            break ast_err("invalid_scenario", "scenario case missing required field")
+        end
+        let st_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_scen_steps(ar, cr)
+        if !st_v.0 then
+            break st_v
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn validate_scenarios_ast(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if !has_member(ar, root, "schema") || !has_member(ar, root, "registry") || !has_member(ar, root, "at") || !has_member(ar, root, "graph") || !has_member(ar, root, "claims") || !has_member(ar, root, "cases") then
+        ast_err("invalid_scenario", "scenarios missing required top-level field")
+    else
+        let cl_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_scen_claims(ar, root)
+        if !cl_v.0 then
+            cl_v
+        else
+            check_scen_cases(ar, root)
+        end
+    end
+end
+
+pure fn check_trace_records(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    repeat max_iters 262144 with cur_opt: Option<Ref<JcsArena, JcsNode>> = array_first_child(ar, root, "records")
+        let st: (Bool, Ref<JcsArena, JcsNode>, JcsNode) = step_elem(ar, cur_opt, root)
+        if !st.0 then
+            break ast_ok()
+        end
+        let cr: Ref<JcsArena, JcsNode> = st.1
+        if !has_member(ar, cr, "seq") || !has_member(ar, cr, "at") || !has_member(ar, cr, "kind") then
+            break ast_err("invalid_json", "trace record missing required field")
+        end
+        if !check_int_min_if_present(ar, cr, "seq", 0i64) || !check_int_min_if_present(ar, cr, "step_index", 0i64) || !check_int_min_if_present(ar, cr, "attempt", 0i64) then
+            break ast_err("invalid_json", "trace record integer out of range")
+        end
+        continue(st.2.next_sibling)
+    end
+end
+
+pure fn validate_trace_ast(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if !has_member(ar, root, "schema") || !has_member(ar, root, "registry_digest") || !has_member(ar, root, "records") || !has_member(ar, root, "final_state_digest") then
+        ast_err("invalid_json", "trace missing required field")
+    else
+        if !is_nonempty_str_member(ar, root, "case_id") then
+            ast_err("invalid_id", "trace case_id must be non-empty when present")
+        else
+            check_trace_records(ar, root)
+        end
+    end
+end
+
+pure fn validate_federation_ast(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if !has_member(ar, root, "schema") || !has_member(ar, root, "frame_kind") || !has_member(ar, root, "origin_authority") || !has_member(ar, root, "destination_peer") || !has_member(ar, root, "namespace") || !has_member(ar, root, "source") || !has_member(ar, root, "seq") || !has_member(ar, root, "key") || !has_member(ar, root, "hop_budget") || !has_member(ar, root, "policy_digest") || !has_member(ar, root, "expires_at") || !has_member(ar, root, "epoch") || !has_member(ar, root, "audience") then
+        ast_err("invalid_json", "federation frame missing required field")
+    else
+        if !is_nonempty_str_member(ar, root, "parent_key") then
+            ast_err("invalid_id", "federation parent_key must be non-empty when present")
+        else
+            ast_ok()
+        end
+    end
+end
+
+pure fn check_ast_schema(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>, schema: Utf8<0, 32>) -> (Bool, Utf8<0, 64>, Utf8<0, 512>)
+    if str_eq(schema, "") then
+        ast_ok()
+    else
+        let is_obj: Bool = match ar.get(root)
+            None -> false
+            Some(rn) -> rn.kind == 5u8
+        end
+        if !is_obj then
+            ast_err("invalid_json", "expected top-level JSON object")
+        else
+            if str_eq(schema, "event") then
+                validate_event_ast(ar, root)
+            else
+                if str_eq(schema, "registry") then
+                    validate_registry_ast(ar, root)
+                else
+                    if str_eq(schema, "scenarios") then
+                        validate_scenarios_ast(ar, root)
+                    else
+                        if str_eq(schema, "trace") then
+                            validate_trace_ast(ar, root)
+                        else
+                            if str_eq(schema, "federation") then
+                                validate_federation_ast(ar, root)
+                            else
+                                ast_ok()
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn emit_key_colon_str(
+    ar: Arena<JcsArena, JcsNode, 262144>,
+    node_ref: Ref<JcsArena, JcsNode>
+) -> Utf8<0, 4194304>
+    let k: Utf8<0, 65536> = match ar.get(node_ref)
+        None -> ""
+        Some(n) -> n.key
+    end
+    let kstr: Utf8<0, 4194304> = escape_jcs_string(k)
+    let kcol_r: Result<Utf8<0, 4194304>, Unit> = kstr.concat(":")
+    match kcol_r Ok(v) -> v Err(_) -> kstr end
+end
+
+pure fn emit_dfs_step_tok(
+    ar: Arena<JcsArena, JcsNode, 262144>,
+    cur_opt: Option<Ref<JcsArena, JcsNode>>,
+    from_child: Bool
+) -> (Bool, Option<Ref<JcsArena, JcsNode>>, Bool, Utf8<0, 4194304>)
+    match cur_opt
+        None -> (true, None<Ref<JcsArena, JcsNode>>, false, "")
+        Some(cr) -> match ar.get(cr)
+            None -> (true, None<Ref<JcsArena, JcsNode>>, false, "")
+            Some(cn) -> do
+                let parent_is_obj: Bool = match cn.parent
+                    None -> false
+                    Some(pr) -> match ar.get(pr)
+                        None -> false
+                        Some(pn) -> pn.kind == 5u8
+                    end
+                end
+                if !from_child && (cn.kind == 4u8 || cn.kind == 5u8) then
+                    match cn.first_child
+                        Some(fc) -> do
+                            let open_tok: Utf8<0, 4194304> = if cn.kind == 4u8 then "[" else "{" end
+                            if cn.kind == 5u8 then
+                                let kc: Utf8<0, 4194304> = emit_key_colon_str(ar, fc)
+                                let kr: Result<Utf8<0, 4194304>, Unit> = open_tok.concat(kc)
+                                let tok: Utf8<0, 4194304> = match kr Ok(v) -> v Err(_) -> open_tok end
+                                (false, Some(fc), false, tok)
+                            else
+                                (false, Some(fc), false, open_tok)
+                            end
+                        end
+                        None -> do
+                            let tok: Utf8<0, 4194304> = if cn.kind == 4u8 then "[]" else "{}" end
+                            match cn.next_sibling
+                                None -> (false, cn.parent, true, tok)
+                                Some(sib) -> do
+                                    let tr: Result<Utf8<0, 4194304>, Unit> = tok.concat(",")
+                                    let tc: Utf8<0, 4194304> = match tr Ok(v) -> v Err(_) -> tok end
+                                    if parent_is_obj then
+                                        let kc: Utf8<0, 4194304> = emit_key_colon_str(ar, sib)
+                                        let kr: Result<Utf8<0, 4194304>, Unit> = tc.concat(kc)
+                                        let tok2: Utf8<0, 4194304> = match kr Ok(v) -> v Err(_) -> tc end
+                                        (false, Some(sib), false, tok2)
+                                    else
+                                        (false, Some(sib), false, tc)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                else
+                    let val_txt: Utf8<0, 4194304> = if from_child then
+                        let cl: Utf8<0, 4194304> = if cn.kind == 4u8 then "]" else "}" end
+                        cl
+                    else
+                        emit_scalar_text(cn)
+                    end
+                    match cn.next_sibling
+                        None -> (false, cn.parent, true, val_txt)
+                        Some(sib) -> do
+                            let tr: Result<Utf8<0, 4194304>, Unit> = val_txt.concat(",")
+                            let tc: Utf8<0, 4194304> = match tr Ok(v) -> v Err(_) -> val_txt end
+                            if parent_is_obj then
+                                let kc: Utf8<0, 4194304> = emit_key_colon_str(ar, sib)
+                                let kr: Result<Utf8<0, 4194304>, Unit> = tc.concat(kc)
+                                let tok2: Utf8<0, 4194304> = match kr Ok(v) -> v Err(_) -> tc end
+                                (false, Some(sib), false, tok2)
+                            else
+                                (false, Some(sib), false, tc)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn append_chunk(
+    car: Arena<ChunkArena, ChunkNode, 524288>,
+    head: Option<Ref<ChunkArena, ChunkNode>>,
+    tail: Option<Ref<ChunkArena, ChunkNode>>,
+    txt: Utf8<0, 4194304>
+) -> (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>)
+    let pc: (Bool, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>) = alloc_chunk(car, txt, None<Ref<ChunkArena, ChunkNode>>)
+    let car1: Arena<ChunkArena, ChunkNode, 524288> = match tail
+        None -> pc.1
+        Some(tl) -> match pc.1.get(tl)
+            None -> pc.1
+            Some(tn) -> match pc.1.set(tl, ChunkNode { ..tn, next: pc.2 })
+                Ok(ua) -> ua
+                Err(_) -> pc.1
+            end
+        end
+    end
+    let nh: Option<Ref<ChunkArena, ChunkNode>> = if head.is_some() then head else pc.2 end
+    (car1, nh, pc.2)
+end
+
+pure fn emit_scalar_text(cn: JcsNode) -> Utf8<0, 4194304>
+    match cn.kind
+        0u8 -> do
+            let out: Utf8<0, 4194304> = "null"
+            out
+        end
+        1u8 -> do
+            let out: Utf8<0, 4194304> = if cn.bool_val then "true" else "false" end
+            out
+        end
+        2u8 -> do
+            let out: Utf8<0, 4194304> = int64_to_json_str(cn.int_val)
+            out
+        end
+        _ -> escape_jcs_string(cn.str_val)
+    end
+end
+
+pure fn coalesce_pair_step(
+    cur_car: Arena<ChunkArena, ChunkNode, 524288>,
+    c_opt: Option<Ref<ChunkArena, ChunkNode>>,
+    nh: Option<Ref<ChunkArena, ChunkNode>>,
+    nt: Option<Ref<ChunkArena, ChunkNode>>
+) -> (Bool, Option<Ref<ChunkArena, ChunkNode>>, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>)
+    match c_opt
+        None -> (true, None<Ref<ChunkArena, ChunkNode>>, cur_car, nh, nt)
+        Some(r1) -> match cur_car.get(r1)
+            None -> (true, None<Ref<ChunkArena, ChunkNode>>, cur_car, nh, nt)
+            Some(n1) -> match n1.next
+                None -> do
+                    let ac: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = append_chunk(cur_car, nh, nt, n1.text)
+                    (true, None<Ref<ChunkArena, ChunkNode>>, ac.0, ac.1, ac.2)
+                end
+                Some(r2) -> match cur_car.get(r2)
+                    None -> (true, None<Ref<ChunkArena, ChunkNode>>, cur_car, nh, nt)
+                    Some(n2) -> do
+                        let cr: Result<Utf8<0, 4194304>, Unit> = n1.text.concat(n2.text)
+                        let comb: Utf8<0, 4194304> = match cr Ok(s) -> s Err(_) -> "" end
+                        let ac: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = append_chunk(cur_car, nh, nt, comb)
+                        (false, n2.next, ac.0, ac.1, ac.2)
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn coalesce_pass(pass_car: Arena<ChunkArena, ChunkNode, 524288>, pass_head: Option<Ref<ChunkArena, ChunkNode>>) -> (Bool, Utf8<0, 4194304>, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>)
+    let done_chk: (Bool, Utf8<0, 4194304>) = match pass_head
+        None -> (true, "")
+        Some(hr) -> match pass_car.get(hr)
+            None -> (true, "")
+            Some(hn) -> if !hn.next.is_some() then (true, hn.text) else (false, "") end
+        end
+    end
+    if done_chk.0 then
+        (true, done_chk.1, pass_car, pass_head)
+    else
+        let merged: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = repeat max_iters 524288 with c_opt: Option<Ref<ChunkArena, ChunkNode>> = pass_head, cur_car: Arena<ChunkArena, ChunkNode, 524288> = pass_car, nh: Option<Ref<ChunkArena, ChunkNode>> = None<Ref<ChunkArena, ChunkNode>>, nt: Option<Ref<ChunkArena, ChunkNode>> = None<Ref<ChunkArena, ChunkNode>>
+            let st: (Bool, Option<Ref<ChunkArena, ChunkNode>>, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = coalesce_pair_step(cur_car, c_opt, nh, nt)
+            if st.0 then
+                break (st.2, st.3, st.4)
+            end
+            continue(st.1, st.2, st.3, st.4)
+        end
+        (false, "", merged.0, merged.1)
+    end
+end
+
+pure fn flush_chunk_if_needed(
+    car: Arena<ChunkArena, ChunkNode, 524288>,
+    head: Option<Ref<ChunkArena, ChunkNode>>,
+    tail: Option<Ref<ChunkArena, ChunkNode>>,
+    buf: Utf8<0, 4194304>
+) -> (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>, Utf8<0, 4194304>)
+    if buf.byte_len() >= 2048u64 then
+        let ac: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = append_chunk(car, head, tail, buf)
+        (ac.0, ac.1, ac.2, "")
+    else
+        (car, head, tail, buf)
+    end
+end
+
+pure fn emit_jcs_from_arena(ar: Arena<JcsArena, JcsNode, 262144>, root: Ref<JcsArena, JcsNode>) -> Utf8<0, 4194304>
+    if ar.len() <= 256u64 then
+        repeat max_iters 2048 with cur_opt: Option<Ref<JcsArena, JcsNode>> = Some(root), from_child: Bool = false, buf: Utf8<0, 4194304> = ""
+            let nxt: (Bool, Option<Ref<JcsArena, JcsNode>>, Bool, Utf8<0, 4194304>) = emit_dfs_step_tok(ar, cur_opt, from_child)
+            let buf1_r: Result<Utf8<0, 4194304>, Unit> = buf.concat(nxt.3)
+            let buf1: Utf8<0, 4194304> = match buf1_r Ok(v) -> v Err(_) -> buf end
+            if nxt.0 then
+                break buf1
+            end
+            continue(nxt.1, nxt.2, buf1)
+        end
+    else
+        let car0: Arena<ChunkArena, ChunkNode, 524288> = arena_new<ChunkArena, ChunkNode, 524288>()
+        let emit_st: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>, Utf8<0, 4194304>) = repeat max_iters 1048576 with cur_opt: Option<Ref<JcsArena, JcsNode>> = Some(root), from_child: Bool = false, car: Arena<ChunkArena, ChunkNode, 524288> = car0, head: Option<Ref<ChunkArena, ChunkNode>> = None<Ref<ChunkArena, ChunkNode>>, tail: Option<Ref<ChunkArena, ChunkNode>> = None<Ref<ChunkArena, ChunkNode>>, buf: Utf8<0, 4194304> = ""
+            let nxt: (Bool, Option<Ref<JcsArena, JcsNode>>, Bool, Utf8<0, 4194304>) = emit_dfs_step_tok(ar, cur_opt, from_child)
+            let buf1_r: Result<Utf8<0, 4194304>, Unit> = buf.concat(nxt.3)
+            let buf1: Utf8<0, 4194304> = match buf1_r Ok(v) -> v Err(_) -> buf end
+            if nxt.0 then
+                break (car, head, tail, buf1)
+            end
+            let fl: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>, Utf8<0, 4194304>) = flush_chunk_if_needed(car, head, tail, buf1)
+            continue(nxt.1, nxt.2, fl.0, fl.1, fl.2, fl.3)
+        end
+        let flushed: (Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>, Option<Ref<ChunkArena, ChunkNode>>) = if emit_st.3.byte_len() > 0u64 then
+            append_chunk(emit_st.0, emit_st.1, emit_st.2, emit_st.3)
+        else
+            (emit_st.0, emit_st.1, emit_st.2)
+        end
+        # O(N log N) pairwise coalescing of ChunkNode list into a single string
+        repeat max_iters 24 with pass_car: Arena<ChunkArena, ChunkNode, 524288> = flushed.0, pass_head: Option<Ref<ChunkArena, ChunkNode>> = flushed.1
+            let pr: (Bool, Utf8<0, 4194304>, Arena<ChunkArena, ChunkNode, 524288>, Option<Ref<ChunkArena, ChunkNode>>) = coalesce_pass(pass_car, pass_head)
+            if pr.0 then
+                break pr.1
+            end
+            continue(pr.2, pr.3)
+        end
+    end
+end
+
+record ParseStep
+    done: Bool
+    ok: Bool
+    reason: Utf8<0, 64>
+    msg: Utf8<0, 512>
+    pos: UInt64
+    ar: Arena<JcsArena, JcsNode, 262144>
+    cur_parent: Option<Ref<JcsArena, JcsNode>>
+    root_opt: Option<Ref<JcsArena, JcsNode>>
+    cur_depth: Int64
+    expect_val: Bool
+end
+
+pure fn pstep_done(ok: Bool, reason: Utf8<0, 64>, msg: Utf8<0, 512>, ar: Arena<JcsArena, JcsNode, 262144>, cur_parent: Option<Ref<JcsArena, JcsNode>>, root_opt: Option<Ref<JcsArena, JcsNode>>, pos: UInt64, depth: Int64) -> ParseStep
+    ParseStep {
+        done: true,
+        ok: ok,
+        reason: reason,
+        msg: msg,
+        pos: pos,
+        ar: ar,
+        cur_parent: cur_parent,
+        root_opt: root_opt,
+        cur_depth: depth,
+        expect_val: false
+    }
+end
+
+pure fn pstep_cont(ar: Arena<JcsArena, JcsNode, 262144>, cur_parent: Option<Ref<JcsArena, JcsNode>>, root_opt: Option<Ref<JcsArena, JcsNode>>, pos: UInt64, depth: Int64, expect_val: Bool) -> ParseStep
+    ParseStep {
+        done: false,
+        ok: true,
+        reason: "",
+        msg: "",
+        pos: pos,
+        ar: ar,
+        cur_parent: cur_parent,
+        root_opt: root_opt,
+        cur_depth: depth,
+        expect_val: expect_val
+    }
+end
+
+pure fn attach_to_parent(
+    ar: Arena<JcsArena, JcsNode, 262144>,
+    par_r: Ref<JcsArena, JcsNode>,
+    child_ref: Ref<JcsArena, JcsNode>,
+    next_parent: Option<Ref<JcsArena, JcsNode>>,
+    root_opt: Option<Ref<JcsArena, JcsNode>>,
+    next_pos: UInt64,
+    next_depth: Int64,
+    reject_dup: Bool
+) -> ParseStep
+    let pkey: Utf8<0, 65536> = match ar.get(par_r)
+        None -> ""
+        Some(pn) -> pn.pending_key
+    end
+    let att: (Bool, Arena<JcsArena, JcsNode, 262144>, Utf8<0, 64>, Utf8<0, 512>) = attach_sorted_member(ar, par_r, child_ref, pkey, reject_dup)
+    if !att.0 then
+        pstep_done(false, att.2, att.3, att.1, next_parent, root_opt, next_pos, next_depth)
+    else
+        pstep_cont(att.1, next_parent, root_opt, next_pos, next_depth, false)
+    end
+end
+
+pure fn parse_scalar_node(raw_str: Utf8<0, 4194304>, p: UInt64, n: UInt64, cur_parent: Option<Ref<JcsArena, JcsNode>>, cur_depth: Int64, opts: JcsOptions) -> (Bool, UInt64, JcsNode, Utf8<0, 64>, Utf8<0, 512>)
+    let b: UInt8 = raw_str.byte_at(p).unwrap_or(0u8)
+    if b == 34u8 then
+        let sr: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>) = parse_json_string(raw_str, p, n)
+        (sr.0, sr.1, JcsNode { ..empty_node(3u8, cur_parent, cur_depth, 0u8), str_val: sr.2 }, sr.3, sr.4)
+    else
+        if b == 116u8 then
+            if p + 4u64 <= n && raw_str.byte_at(p + 1u64).unwrap_or(0u8) == 114u8 && raw_str.byte_at(p + 2u64).unwrap_or(0u8) == 117u8 && raw_str.byte_at(p + 3u64).unwrap_or(0u8) == 101u8 then
+                (true, p + 4u64, JcsNode { ..empty_node(1u8, cur_parent, cur_depth, 0u8), bool_val: true }, "", "")
+            else
+                (false, p, empty_node(0u8, cur_parent, cur_depth, 0u8), "invalid_json", "invalid literal")
+            end
+        else
+            if b == 102u8 then
+                if p + 5u64 <= n && raw_str.byte_at(p + 1u64).unwrap_or(0u8) == 97u8 && raw_str.byte_at(p + 2u64).unwrap_or(0u8) == 108u8 && raw_str.byte_at(p + 3u64).unwrap_or(0u8) == 115u8 && raw_str.byte_at(p + 4u64).unwrap_or(0u8) == 101u8 then
+                    (true, p + 5u64, JcsNode { ..empty_node(1u8, cur_parent, cur_depth, 0u8), bool_val: false }, "", "")
+                else
+                    (false, p, empty_node(0u8, cur_parent, cur_depth, 0u8), "invalid_json", "invalid literal")
+                end
+            else
+                if b == 110u8 then
+                    if p + 4u64 <= n && raw_str.byte_at(p + 1u64).unwrap_or(0u8) == 117u8 && raw_str.byte_at(p + 2u64).unwrap_or(0u8) == 108u8 && raw_str.byte_at(p + 3u64).unwrap_or(0u8) == 108u8 then
+                        (true, p + 4u64, empty_node(0u8, cur_parent, cur_depth, 0u8), "", "")
+                    else
+                        (false, p, empty_node(0u8, cur_parent, cur_depth, 0u8), "invalid_json", "invalid literal")
+                    end
+                else
+                    if b == 45u8 || is_digit(b) then
+                        let nr: (Bool, UInt64, Int64, Utf8<0, 64>, Utf8<0, 512>) = parse_json_number(raw_str, p, n, opts)
+                        (nr.0, nr.1, JcsNode { ..empty_node(2u8, cur_parent, cur_depth, 0u8), int_val: nr.2 }, nr.3, nr.4)
+                    else
+                        (false, p, empty_node(0u8, cur_parent, cur_depth, 0u8), "invalid_json", "unexpected character in JSON input")
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn step_expect_value(raw_str: Utf8<0, 4194304>, n: UInt64, opts: JcsOptions, st: ParseStep) -> ParseStep
+    let p: UInt64 = skip_ws(raw_str, st.pos, n)
+    if p >= n then
+        pstep_done(false, "invalid_json", "unexpected end of JSON input", st.ar, st.cur_parent, st.root_opt, p, st.cur_depth)
+    else
+        let b: UInt8 = raw_str.byte_at(p).unwrap_or(0u8)
+        if b == 123u8 then
+            let next_d: Int64 = st.cur_depth + 1i64
+            if opts.max_depth > 0i64 && next_d > opts.max_depth then
+                pstep_done(false, "nesting_too_deep", "JSON nesting depth exceeds max", st.ar, st.cur_parent, st.root_opt, p, st.cur_depth)
+            else
+                let p_in: UInt64 = skip_ws(raw_str, p + 1u64, n)
+                if p_in >= n then
+                    pstep_done(false, "invalid_json", "unterminated JSON object", st.ar, st.cur_parent, st.root_opt, p_in, st.cur_depth)
+                else
+                    let na: (Bool, Arena<JcsArena, JcsNode, 262144>, Option<Ref<JcsArena, JcsNode>>) = alloc_node(st.ar, empty_node(5u8, st.cur_parent, next_d, 0u8))
+                    match na.2
+                        None -> pstep_done(false, "invalid_json", "JSON AST node limit exceeded", na.1, st.cur_parent, st.root_opt, p, st.cur_depth)
+                        Some(obj_ref) -> do
+                            let new_root: Option<Ref<JcsArena, JcsNode>> = if st.root_opt.is_some() then st.root_opt else Some(obj_ref) end
+                            if raw_str.byte_at(p_in).unwrap_or(0u8) == 125u8 then
+                                match st.cur_parent
+                                    None -> pstep_done(true, "", "", na.1, st.cur_parent, new_root, p_in + 1u64, st.cur_depth)
+                                    Some(par_r) -> attach_to_parent(na.1, par_r, obj_ref, st.cur_parent, new_root, p_in + 1u64, st.cur_depth, opts.reject_duplicate_keys)
+                                end
+                            else
+                                if raw_str.byte_at(p_in).unwrap_or(0u8) != 34u8 then
+                                    pstep_done(false, "invalid_json", "expected object key string", na.1, st.cur_parent, new_root, p_in, st.cur_depth)
+                                else
+                                    let k_res: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>) = parse_json_string(raw_str, p_in, n)
+                                    if !k_res.0 then
+                                        pstep_done(false, k_res.3, k_res.4, na.1, st.cur_parent, new_root, k_res.1, st.cur_depth)
+                                    else
+                                        let p_col: UInt64 = skip_ws(raw_str, k_res.1, n)
+                                        if p_col >= n || raw_str.byte_at(p_col).unwrap_or(0u8) != 58u8 then
+                                            pstep_done(false, "invalid_json", "expected ':' after object key", na.1, st.cur_parent, new_root, p_col, st.cur_depth)
+                                        else
+                                            if k_res.2.byte_len() > 65536u64 then
+                                                pstep_done(false, "envelope_too_large", "JSON object key exceeds 64 KiB", na.1, st.cur_parent, new_root, p_col, st.cur_depth)
+                                            else
+                                                let k64_r: Result<Utf8<0, 65536>, Unit> = k_res.2.byte_slice(0u64, k_res.2.byte_len())
+                                                let k64: Utf8<0, 65536> = match k64_r Ok(v) -> v Err(_) -> "" end
+                                                let onode: JcsNode = match na.1.get(obj_ref) None -> empty_node(5u8, st.cur_parent, next_d, 0u8) Some(v) -> v end
+                                                let ar_u: Arena<JcsArena, JcsNode, 262144> = set_node(na.1, obj_ref, JcsNode { ..onode, pending_key: k64 })
+                                                pstep_cont(ar_u, Some(obj_ref), new_root, p_col + 1u64, next_d, true)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        else
+            if b == 91u8 then
+                let next_d: Int64 = st.cur_depth + 1i64
+                if opts.max_depth > 0i64 && next_d > opts.max_depth then
+                    pstep_done(false, "nesting_too_deep", "JSON nesting depth exceeds max", st.ar, st.cur_parent, st.root_opt, p, st.cur_depth)
+                else
+                    let p_in: UInt64 = skip_ws(raw_str, p + 1u64, n)
+                    if p_in >= n then
+                        pstep_done(false, "invalid_json", "unterminated JSON array", st.ar, st.cur_parent, st.root_opt, p_in, st.cur_depth)
+                    else
+                        let na: (Bool, Arena<JcsArena, JcsNode, 262144>, Option<Ref<JcsArena, JcsNode>>) = alloc_node(st.ar, empty_node(4u8, st.cur_parent, next_d, 0u8))
+                        match na.2
+                            None -> pstep_done(false, "invalid_json", "JSON AST node limit exceeded", na.1, st.cur_parent, st.root_opt, p, st.cur_depth)
+                            Some(arr_ref) -> do
+                                let new_root: Option<Ref<JcsArena, JcsNode>> = if st.root_opt.is_some() then st.root_opt else Some(arr_ref) end
+                                if raw_str.byte_at(p_in).unwrap_or(0u8) == 93u8 then
+                                    match st.cur_parent
+                                        None -> pstep_done(true, "", "", na.1, st.cur_parent, new_root, p_in + 1u64, st.cur_depth)
+                                        Some(par_r) -> attach_to_parent(na.1, par_r, arr_ref, st.cur_parent, new_root, p_in + 1u64, st.cur_depth, opts.reject_duplicate_keys)
+                                    end
+                                else
+                                    pstep_cont(na.1, Some(arr_ref), new_root, p_in, next_d, true)
+                                end
+                            end
+                        end
+                    end
+                end
+            else
+                let sc_res: (Bool, UInt64, JcsNode, Utf8<0, 64>, Utf8<0, 512>) = parse_scalar_node(raw_str, p, n, st.cur_parent, st.cur_depth, opts)
+                if !sc_res.0 then
+                    pstep_done(false, sc_res.3, sc_res.4, st.ar, st.cur_parent, st.root_opt, sc_res.1, st.cur_depth)
+                else
+                    let na: (Bool, Arena<JcsArena, JcsNode, 262144>, Option<Ref<JcsArena, JcsNode>>) = alloc_node(st.ar, sc_res.2)
+                    match na.2
+                        None -> pstep_done(false, "invalid_json", "JSON AST node limit exceeded", na.1, st.cur_parent, st.root_opt, p, st.cur_depth)
+                        Some(val_ref) -> do
+                            let new_root: Option<Ref<JcsArena, JcsNode>> = if st.root_opt.is_some() then st.root_opt else Some(val_ref) end
+                            match st.cur_parent
+                                None -> pstep_done(true, "", "", na.1, st.cur_parent, new_root, sc_res.1, st.cur_depth)
+                                Some(par_r) -> attach_to_parent(na.1, par_r, val_ref, st.cur_parent, new_root, sc_res.1, st.cur_depth, opts.reject_duplicate_keys)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn step_after_value(raw_str: Utf8<0, 4194304>, n: UInt64, opts: JcsOptions, st: ParseStep) -> ParseStep
+    match st.cur_parent
+        None -> pstep_done(true, "", "", st.ar, st.cur_parent, st.root_opt, st.pos, st.cur_depth)
+        Some(par_r) -> do
+            let pnode: JcsNode = match st.ar.get(par_r)
+                None -> empty_node(0u8, None<Ref<JcsArena, JcsNode>>, 0i64, 0u8)
+                Some(v) -> v
+            end
+            let p_next: UInt64 = skip_ws(raw_str, st.pos, n)
+            if p_next >= n then
+                let umsg: Utf8<0, 512> = if pnode.kind == 5u8 then "unterminated JSON object" else "unterminated JSON array" end
+                pstep_done(false, "invalid_json", umsg, st.ar, st.cur_parent, st.root_opt, p_next, st.cur_depth)
+            else
+                let b: UInt8 = raw_str.byte_at(p_next).unwrap_or(0u8)
+                let close_b: UInt8 = if pnode.kind == 5u8 then 125u8 else 93u8 end
+                if b == close_b then
+                    match pnode.parent
+                        None -> pstep_done(true, "", "", st.ar, st.cur_parent, st.root_opt, p_next + 1u64, st.cur_depth)
+                        Some(gpar_r) -> attach_to_parent(st.ar, gpar_r, par_r, pnode.parent, st.root_opt, p_next + 1u64, st.cur_depth - 1i64, opts.reject_duplicate_keys)
+                    end
+                else
+                    if b != 44u8 then
+                        let emsg: Utf8<0, 512> = if pnode.kind == 5u8 then "expected ',' or '}'" else "expected ',' or ']'" end
+                        pstep_done(false, "invalid_json", emsg, st.ar, st.cur_parent, st.root_opt, p_next, st.cur_depth)
+                    else
+                        let p_after_comma: UInt64 = skip_ws(raw_str, p_next + 1u64, n)
+                        if pnode.kind == 5u8 then
+                            if p_after_comma >= n || raw_str.byte_at(p_after_comma).unwrap_or(0u8) != 34u8 then
+                                pstep_done(false, "invalid_json", "expected object key string after ','", st.ar, st.cur_parent, st.root_opt, p_after_comma, st.cur_depth)
+                            else
+                                let k_res: (Bool, UInt64, Utf8<0, 4194304>, Utf8<0, 64>, Utf8<0, 512>) = parse_json_string(raw_str, p_after_comma, n)
+                                if !k_res.0 then
+                                    pstep_done(false, k_res.3, k_res.4, st.ar, st.cur_parent, st.root_opt, k_res.1, st.cur_depth)
+                                else
+                                    let p_col: UInt64 = skip_ws(raw_str, k_res.1, n)
+                                    if p_col >= n || raw_str.byte_at(p_col).unwrap_or(0u8) != 58u8 then
+                                        pstep_done(false, "invalid_json", "expected ':' after key", st.ar, st.cur_parent, st.root_opt, p_col, st.cur_depth)
+                                    else
+                                        if k_res.2.byte_len() > 65536u64 then
+                                            pstep_done(false, "envelope_too_large", "JSON object key exceeds 64 KiB", st.ar, st.cur_parent, st.root_opt, p_col, st.cur_depth)
+                                        else
+                                            let k64_r: Result<Utf8<0, 65536>, Unit> = k_res.2.byte_slice(0u64, k_res.2.byte_len())
+                                            let k64: Utf8<0, 65536> = match k64_r Ok(v) -> v Err(_) -> "" end
+                                            let ar_u: Arena<JcsArena, JcsNode, 262144> = set_node(st.ar, par_r, JcsNode { ..pnode, pending_key: k64 })
+                                            pstep_cont(ar_u, st.cur_parent, st.root_opt, p_col + 1u64, st.cur_depth, true)
+                                        end
+                                    end
+                                end
+                            end
+                        else
+                            pstep_cont(st.ar, st.cur_parent, st.root_opt, p_after_comma, st.cur_depth, true)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn parse_and_canonicalize_json(raw_str: Utf8<0, 4194304>, opts: JcsOptions, emit_canon: Bool) -> JcsOutcome
+    let n: UInt64 = raw_str.byte_len()
+    if opts.max_bytes > 0i64 && (n as Int64) > opts.max_bytes then
+        jcs_err("envelope_too_large", "JSON payload size exceeds max_bytes")
+    else
+        let p0: UInt64 = skip_ws(raw_str, 0u64, n)
+        if p0 >= n then
+            jcs_err("invalid_json", "empty JSON payload")
+        else
+            let ar0: Arena<JcsArena, JcsNode, 262144> = arena_new<JcsArena, JcsNode, 262144>()
+            let init_st: ParseStep = pstep_cont(ar0, None<Ref<JcsArena, JcsNode>>, None<Ref<JcsArena, JcsNode>>, p0, 0i64, true)
+            let fin: ParseStep = repeat max_iters 4194305 with st: ParseStep = init_st
+                let nxt: ParseStep = if st.expect_val then
+                    step_expect_value(raw_str, n, opts, st)
+                else
+                    step_after_value(raw_str, n, opts, st)
+                end
+                if nxt.done then
+                    break nxt
+                end
+                continue(nxt)
+            end
+            if !fin.ok then
+                jcs_err(fin.reason, fin.msg)
+            else
+                let p_end: UInt64 = skip_ws(raw_str, fin.pos, n)
+                if p_end != n then
+                    jcs_err("trailing_data", "unexpected trailing data after JSON value")
+                else
+                    match fin.root_opt
+                        None -> jcs_err("invalid_json", "empty JSON AST root")
+                        Some(rr) -> do
+                            let ast_v: (Bool, Utf8<0, 64>, Utf8<0, 512>) = check_ast_schema(fin.ar, rr, opts.ast_schema)
+                            if !ast_v.0 then
+                                jcs_err(ast_v.1, ast_v.2)
+                            else
+                                if emit_canon then
+                                    jcs_ok(emit_jcs_from_arena(fin.ar, rr))
+                                else
+                                    jcs_ok("")
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn canon_json_default_ok(raw: Utf8<0, 4194304>) -> Bool
+    let opts: JcsOptions = JcsOptions {
+        max_bytes: 65536i64,
+        max_depth: 16i64,
+        reject_floats: true,
+        require_safe_int: true,
+        reject_duplicate_keys: true,
+        ast_schema: ""
+    }
+    parse_and_canonicalize_json(raw, opts, true).ok
+end
+
+export pure fn canon_json_default_str(raw: Utf8<0, 4194304>) -> Utf8<0, 4194304>
+    let opts: JcsOptions = JcsOptions {
+        max_bytes: 65536i64,
+        max_depth: 16i64,
+        reject_floats: true,
+        require_safe_int: true,
+        reject_duplicate_keys: true,
+        ast_schema: ""
+    }
+    parse_and_canonicalize_json(raw, opts, true).canonical
+end
+
+export pure fn utf16_before(a: Utf8<0, 65536>, b: Utf8<0, 65536>) -> Bool
+    compare_utf16(a, b) < 0i8
+end
+
+export pure fn canon_matches(raw: Utf8<0, 4194304>, want: Utf8<0, 4194304>) -> Bool
+    let out: JcsOutcome = parse_and_canonicalize_json(raw, JcsOptions {
+        max_bytes: 65536i64,
+        max_depth: 16i64,
+        reject_floats: true,
+        require_safe_int: true,
+        reject_duplicate_keys: true,
+        ast_schema: ""
+    }, true)
+    out.ok && str_eq(out.canonical, want)
+end
+
+export pure fn int_roundtrip_jcs(x: Int64) -> Bool
+    let s: Utf8<0, 32> = int64_to_json_str(x)
+    let raw: Utf8<0, 4194304> = s
+    canon_matches(raw, raw)
+end
