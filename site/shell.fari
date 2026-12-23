@@ -1,0 +1,404 @@
+fari 4
+export stylesheet shell
+  rule "*, *::before, *::after"
+    box_sizing = "border-box"
+  end
+  rule "html"
+    font_size = "clamp(106.25%, 61.25% + .5vw, 131.25%)"
+    scroll_behavior = "smooth"
+  end
+  rule "body"
+    margin = "0"
+    background = "var(--bg)"
+    color = "var(--ink)"
+    font_family = "var(--sans)"
+    font_size = "1rem"
+    line_height = "1.6"
+    overflow_x = "clip"
+  end
+  rule "h1, h2, h3, h4, p, ol, ul, dl, dt, dd, figure, pre, fieldset"
+    margin = "0"
+    padding = "0"
+  end
+  rule "fieldset"
+    border = "0"
+    min_width = "0"
+  end
+  rule "ol, ul"
+    list_style = "none"
+  end
+  rule "h1, h2, h3"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    text_transform = "var(--case)"
+    text_wrap = "balance"
+    overflow_wrap = "break-word"
+  end
+  rule "h1"
+    font_size = "var(--h1)"
+    line_height = "var(--h1h)"
+    letter_spacing = "var(--h1s)"
+  end
+  rule "h2"
+    font_size = "var(--h2)"
+    line_height = "var(--h2h)"
+    letter_spacing = "var(--h2s)"
+  end
+  rule "h3"
+    font_size = "var(--h3)"
+    line_height = "1.15"
+  end
+  rule "p"
+    text_wrap = "pretty"
+  end
+  rule "a"
+    color = "inherit"
+    text_decoration = "underline 1px"
+    text_underline_offset = ".2em"
+  end
+  rule "a:hover"
+    text_decoration = "underline 2px"
+  end
+  rule "code, pre, kbd"
+    font_family = "var(--mono)"
+    font_size = ".9em"
+  end
+  rule "code"
+    overflow_wrap = "anywhere"
+  end
+  rule "button, input, select, textarea"
+    font = "inherit"
+    color = "inherit"
+  end
+  rule "button"
+    cursor = "pointer"
+  end
+  rule ":focus-visible"
+    outline = "3px solid var(--acc)"
+    outline_offset = "3px"
+  end
+  rule "[hidden]"
+    display = "none" important
+  end
+  rule ".skip"
+    position = "absolute"
+    left = "12px"
+    top = "-80px"
+    z_index = "50"
+    padding = "12px 18px"
+    background = "var(--ink)"
+    color = "var(--bg)"
+    font_weight = "600"
+  end
+  rule ".skip:focus"
+    top = "12px"
+  end
+  rule ".top"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "12px 36px"
+    padding = "22px var(--pad)"
+    font_size = ".88rem"
+    font_weight = "500"
+  end
+  rule ".top a"
+    text_decoration = "none"
+  end
+  rule ".top a:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "6px"
+  end
+  rule ".top .me"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    text_transform = "var(--case)"
+    font_size = "var(--me)"
+    line_height = "1"
+  end
+  rule ".kin, .loc"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "6px 22px"
+  end
+  rule ".loc"
+    margin_left = "auto"
+  end
+  rule ".top .on"
+    text_decoration = "underline 3px"
+    text_underline_offset = "8px"
+  end
+  rule ".w"
+    padding_left = "var(--pad)"
+    padding_right = "var(--pad)"
+  end
+  rule ".sec"
+    padding = "clamp(60px, 6vw, 130px) var(--pad)"
+    scroll_margin_top = "0"
+  end
+  rule ".sec.flush"
+    padding_left = "0"
+    padding_right = "0"
+  end
+  rule ".raise"
+    background = "var(--raise)"
+  end
+  rule ".deep"
+    background = "var(--deep)"
+  end
+  rule ".band"
+    background = "var(--band)"
+    color = "var(--on-band)"
+  end
+  rule ".split"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    gap = "28px var(--gap)"
+    align_items = "start"
+  end
+  rule ".split>.lede"
+    padding_top = ".32em"
+  end
+  rule ".split.lean"
+    grid_template_columns = "minmax(0, 1.5fr) minmax(0, 1fr)"
+  end
+  rule ".lede"
+    font_size = "1.18rem"
+    line_height = "1.6"
+    max_width = "62ch"
+  end
+  rule ".mut"
+    color = "var(--mut)"
+  end
+  rule ".small"
+    font_size = ".88rem"
+    line_height = "1.55"
+  end
+  rule ".stack>*+*"
+    margin_top = "1.1em"
+  end
+  rule "h2+.lede, h2+p"
+    margin_top = "22px"
+  end
+  rule ".split>h2+.lede, .split>h2+p"
+    margin_top = "0"
+  end
+  rule ".acts"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "14px"
+    margin_top = "30px"
+  end
+  rule ".cta"
+    display = "inline-flex"
+    align_items = "center"
+    min_height = "54px"
+    padding = "0 28px"
+    border = "var(--cta-w) solid var(--cta-c)"
+    border_radius = "var(--cta-r)"
+    background = "none"
+    font_weight = "600"
+    font_size = "1rem"
+    line_height = "1.2"
+    text_decoration = "none"
+  end
+  rule ".cta:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "5px"
+  end
+  rule ".cta.solid"
+    background = "var(--cta-bg)"
+    border_color = "var(--cta-bg)"
+    color = "var(--cta-ink)"
+  end
+  rule ".nums"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "34px clamp(34px, 5vw, 96px)"
+  end
+  rule ".nums dd"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    font_size = "clamp(44px, 4.7vw, 96px)"
+    line_height = "1"
+    letter_spacing = "-.02em"
+  end
+  rule ".nums dt"
+    max_width = "21ch"
+    font_size = ".94rem"
+    line_height = "1.45"
+  end
+  rule ".nums div"
+    display = "flex"
+    flex_direction = "column-reverse"
+    justify_content = "flex-end"
+    gap = "10px"
+  end
+  rule ".trio"
+    display = "grid"
+    grid_template_columns = "repeat(auto-fit, minmax(min(100%, 270px), 1fr))"
+    gap = "36px clamp(28px, 4vw, 80px)"
+  end
+  rule ".trio h3"
+    margin_bottom = "10px"
+  end
+  rule ".gap"
+    margin_top = "clamp(42px, 4.4vw, 92px)"
+  end
+  rule ".gap-s"
+    margin_top = "28px"
+  end
+  rule ".facts li"
+    padding = "12px 0"
+    border_bottom = "1px solid var(--hair)"
+  end
+  rule ".facts li:first-child"
+    padding_top = "0"
+  end
+  rule ".art"
+    display = "block"
+    width = "100%"
+    height = "auto"
+  end
+  rule "svg text"
+    font_family = "var(--sans)"
+  end
+  rule "svg .d"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    text_transform = "var(--case)"
+  end
+  rule "svg .m"
+    font_family = "var(--mono)"
+  end
+  rule ".narrow"
+    display = "none"
+  end
+  rule ".pan"
+    overflow_x = "auto"
+  end
+  rule ".code"
+    padding = "20px 22px"
+    border_radius = "var(--r)"
+    background = "var(--deep)"
+    color = "#fff"
+    font_size = ".86rem"
+    line_height = "1.6"
+    white_space = "pre-wrap"
+    overflow_wrap = "anywhere"
+  end
+  rule ".code code"
+    font_size = "1em"
+  end
+  rule ".copy"
+    min_height = "44px"
+    padding = "0 18px"
+    border = "var(--cta-w) solid var(--cta-c)"
+    border_radius = "var(--cta-r)"
+    background = "none"
+    font_weight = "600"
+    font_size = ".9rem"
+  end
+  rule "summary"
+    display = "inline-block"
+    padding = "10px 0"
+    font_weight = "600"
+    cursor = "pointer"
+  end
+  rule "summary::before"
+    content = "\"+\""
+    display = "inline-block"
+    width = "1.15em"
+    font_weight = "500"
+  end
+  rule "details[open]>summary::before"
+    content = "\"\u2212\""
+  end
+  rule "summary::-webkit-details-marker"
+    display = "none"
+  end
+  rule ".foot"
+    padding = "56px 0 64px"
+    font_size = ".88rem"
+  end
+  rule ".foot-me"
+    font_family = "var(--display)"
+    font_weight = "var(--dw)"
+    font_style = "var(--ds)"
+    text_transform = "var(--case)"
+    font_size = "var(--h3)"
+    line_height = "1.1"
+  end
+  rule ".foot ul"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "8px 24px"
+    margin = "18px 0"
+  end
+  rule ".foot-note"
+    max_width = "78ch"
+    color = "var(--mut)"
+  end
+  media "(max-width: 900px)"
+    rule ".split, .split.lean"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".wide"
+      display = "none"
+    end
+    rule ".narrow"
+      display = "block"
+    end
+    rule ".narrow .art"
+      max_width = "640px"
+      margin = "0 auto"
+    end
+    rule ".pan .art"
+      width = "1040px"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".top"
+      gap = "8px 16px"
+      padding_top = "16px"
+      padding_bottom = "14px"
+    end
+    rule ".kin"
+      order = "3"
+      width = "100%"
+      gap = "2px 16px"
+    end
+    rule ".loc"
+      gap = "4px 14px"
+    end
+    rule ".kin a, .loc a"
+      padding = "4px 0"
+    end
+    rule ".lede"
+      font_size = "1.06rem"
+    end
+    rule ".nums"
+      display = "grid"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+      gap = "30px 22px"
+    end
+    rule ".cta"
+      min_height = "50px"
+      padding = "0 22px"
+    end
+  end
+  media "(prefers-reduced-motion: reduce)"
+    rule "html"
+      scroll_behavior = "auto"
+    end
+    rule "*, *::before, *::after"
+      animation_duration = ".01ms" important
+      animation_iteration_count = "1" important
+      transition_duration = ".01ms" important
+    end
+  end
+end

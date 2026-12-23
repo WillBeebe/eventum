@@ -1,0 +1,146 @@
+fari 4
+# Pure validation and verdict policy for eventum/plan/check.
+
+choice ValidationVerdict
+    VerdictPass
+    VerdictV1GateMismatch
+    VerdictCoverageMismatch
+    VerdictMissingSpec
+    VerdictEmptyOwns
+    VerdictEmptyDone
+    VerdictConcurrentScopeConflict
+    VerdictAmbiguousTrigger
+    VerdictUnknownTarget
+    VerdictUnknownGuardGraph
+    VerdictUnknownGuardClaim
+    VerdictDuplicateMaintenance
+    VerdictUnknownMaintenanceGraph
+    VerdictUnknownMaintenanceClaim
+    VerdictUnknownMaintenanceTarget
+    VerdictUnknownStepClaim
+    VerdictUnknownStepHandle
+    VerdictUnknownExpectClaim
+    VerdictUnsortedStarts
+    VerdictUnknownStartTarget
+    VerdictBrokenLink
+end
+
+record GateParityInput
+    closure_matches_core : Bool
+    doc_checks_non_empty : Bool
+    checks_match         : Bool
+end
+
+record TaskEntryInput
+    spec_is_file : Bool
+    has_owns     : Bool
+    has_done     : Bool
+end
+
+record ScopePairInput
+    causally_ordered : Bool
+    paths_overlap    : Bool
+end
+
+record WorkflowTriggerInput
+    has_on       : Bool
+    has_schedule : Bool
+end
+
+record WorkflowStepInput
+    target_exists      : Bool
+    has_guard          : Bool
+    guard_graph_exists : Bool
+    guard_claims_exist : Bool
+end
+
+record MaintenanceEntryInput
+    unique_pair   : Bool
+    graph_exists  : Bool
+    claim_exists  : Bool
+    target_exists : Bool
+end
+
+record ScenarioStepInput
+    claim_ok          : Bool
+    run_ok            : Bool
+    expect_claims_ok  : Bool
+    starts_sorted     : Bool
+    starts_targets_ok : Bool
+end
+
+record DocLinkInput
+    is_https       : Bool
+    target_is_file : Bool
+end
+
+decision eval_gate_parity(g: GateParityInput) -> ValidationVerdict ! {}
+    return match g.closure_matches_core | g.doc_checks_non_empty | g.checks_match
+        false | _     | _     -> VerdictV1GateMismatch
+        true  | false | _     -> VerdictCoverageMismatch
+        true  | true  | false -> VerdictCoverageMismatch
+        true  | true  | true  -> VerdictPass
+    end
+end
+
+decision eval_task_entry(t: TaskEntryInput) -> ValidationVerdict ! {}
+    return match t.spec_is_file | t.has_owns | t.has_done
+        false | _     | _     -> VerdictMissingSpec
+        true  | false | _     -> VerdictEmptyOwns
+        true  | true  | false -> VerdictEmptyDone
+        true  | true  | true  -> VerdictPass
+    end
+end
+
+decision eval_scope_pair(s: ScopePairInput) -> ValidationVerdict ! {}
+    return match s.causally_ordered | s.paths_overlap
+        false | true -> VerdictConcurrentScopeConflict
+        _     | _    -> VerdictPass
+    end
+end
+
+decision eval_workflow_trigger(w: WorkflowTriggerInput) -> ValidationVerdict ! {}
+    return match w.has_on | w.has_schedule
+        true  | false -> VerdictPass
+        false | true  -> VerdictPass
+        _     | _     -> VerdictAmbiguousTrigger
+    end
+end
+
+decision eval_workflow_step(s: WorkflowStepInput) -> ValidationVerdict ! {}
+    return match s.target_exists | s.has_guard | s.guard_graph_exists | s.guard_claims_exist
+        false | _     | _     | _     -> VerdictUnknownTarget
+        true  | true  | false | _     -> VerdictUnknownGuardGraph
+        true  | true  | true  | false -> VerdictUnknownGuardClaim
+        _     | _     | _     | _     -> VerdictPass
+    end
+end
+
+decision eval_maintenance_entry(m: MaintenanceEntryInput) -> ValidationVerdict ! {}
+    return match m.unique_pair | m.graph_exists | m.claim_exists | m.target_exists
+        false | _     | _     | _     -> VerdictDuplicateMaintenance
+        true  | false | _     | _     -> VerdictUnknownMaintenanceGraph
+        true  | true  | false | _     -> VerdictUnknownMaintenanceClaim
+        true  | true  | true  | false -> VerdictUnknownMaintenanceTarget
+        true  | true  | true  | true  -> VerdictPass
+    end
+end
+
+decision eval_scenario_step(s: ScenarioStepInput) -> ValidationVerdict ! {}
+    return match s.claim_ok | s.run_ok | s.expect_claims_ok | s.starts_sorted | s.starts_targets_ok
+        false | _     | _     | _     | _     -> VerdictUnknownStepClaim
+        true  | false | _     | _     | _     -> VerdictUnknownStepHandle
+        true  | true  | false | _     | _     -> VerdictUnknownExpectClaim
+        true  | true  | true  | false | _     -> VerdictUnsortedStarts
+        true  | true  | true  | true  | false -> VerdictUnknownStartTarget
+        true  | true  | true  | true  | true  -> VerdictPass
+    end
+end
+
+decision eval_doc_link(l: DocLinkInput) -> ValidationVerdict ! {}
+    return match l.is_https | l.target_is_file
+        true  | _     -> VerdictPass
+        false | true  -> VerdictPass
+        false | false -> VerdictBrokenLink
+    end
+end

@@ -39,5 +39,5 @@ contract conflict, missing proof capability or an unsafe external effect.
 
 * Scope is respected, no hidden network dependency, no real credentials or private examples, new failures use stable reason codes, migration and rollback covered where relevant.
 * Tests prove positive, duplicate, restart and denied paths as applicable. Package-local tests plus the [release commands](docs/conformance.md) pass. Document unsupported targets explicitly, including missing live verification surfaces.
-* `python3 plan/check.py` validates the plan structure and fixtures without a Go implementation. It is **not** a runtime test. The eventual simulator must independently execute the traces rather than reading expected values as decisions.
+* `go run ./plan/check` validates the plan structure and fixtures without running a trace execution. It is **not** a runtime test. The eventual simulator must independently execute the traces rather than reading expected values as decisions.
 * Public API changes require a versioning decision and test vectors. Performance claims require measurements. Federation, adaptive scheduling and codecs are not shortcuts around the v1 gates.

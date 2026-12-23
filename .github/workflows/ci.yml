@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 plan/check.py
+          go run ./plan/check
 
       - name: Verify Go module pins
         shell: bash

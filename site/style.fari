@@ -1,0 +1,316 @@
+fari 4
+export stylesheet eventum_site_style
+  rule ".hero"
+    position = "relative"
+    background = "#ffcb00"
+    overflow = "clip"
+  end
+  rule ".small-art"
+    display = "none"
+  end
+  rule ".hero .tx"
+    position = "absolute"
+    left = "var(--pad)"
+    top = "3.8vw"
+    width = "min(560px, 42vw)"
+  end
+  rule ".hero h1"
+    font_size = "clamp(54px, 8.6vw, 148px)"
+    line_height = "1.02"
+    letter_spacing = ".002em"
+    color = "#15110a"
+  end
+  rule ".hero .ask"
+    margin = "24px 0 28px"
+    max_width = "19ch"
+    font_size = "clamp(20px, 1.74vw, 30px)"
+    line_height = "1.35"
+    font_weight = "600"
+    color = "#15110a"
+  end
+  rule ".hero-acts"
+    display = "flex"
+    flex_direction = "column"
+    align_items = "flex-start"
+    gap = "14px"
+    margin_top = "0"
+  end
+  rule ".hero-acts .cta"
+    min_width = "210px"
+    justify_content = "center"
+  end
+  rule ".ans"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  end
+  rule ".ans-a"
+    background = "#15110a"
+    color = "#fff8d8"
+    padding_top = "clamp(52px, 5vw, 84px)"
+    padding_bottom = "clamp(56px, 5.5vw, 92px)"
+  end
+  rule ".ans-a h2"
+    font_size = "clamp(58px, 6.25vw, 108px)"
+    color = "#ffcb00"
+  end
+  rule ".ans-b"
+    background = "#e4240c"
+    color = "#ffffff"
+    padding_top = "clamp(52px, 5vw, 84px)"
+    padding_bottom = "clamp(56px, 5.5vw, 92px)"
+  end
+  rule ".ans-b h2"
+    font_size = "clamp(58px, 6.25vw, 108px)"
+    color = "#ffffff"
+  end
+  rule ".ans p"
+    margin_top = "14px"
+    max_width = "34ch"
+    font_size = "clamp(17px, 1.38vw, 22px)"
+    font_weight = "500"
+  end
+  rule ".gap-t"
+    margin_top = "20px"
+  end
+  rule ".says"
+    display = "grid"
+    gap = "22px"
+  end
+  rule ".says dt"
+    font_family = "var(--display)"
+    font_size = "clamp(22px, 1.8vw, 32px)"
+    line_height = "1.15"
+    text_transform = "uppercase"
+  end
+  rule ".says dd"
+    margin_top = "6px"
+    max_width = "48ch"
+  end
+  rule ".trio p"
+    max_width = "44ch"
+  end
+  rule ".keep"
+    text_transform = "none"
+  end
+  rule ".words"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "4px 26px"
+    margin_top = "14px"
+  end
+  rule ".word"
+    min_height = "44px"
+    padding = "0"
+    border = "0"
+    background = "none"
+    color = "var(--ink)"
+    font_weight = "600"
+    font_size = "1.02rem"
+    text_align = "left"
+  end
+  rule ".word:hover"
+    text_decoration = "underline 2px"
+    text_underline_offset = "7px"
+  end
+  rule ".word[aria-pressed=\"true\"]"
+    text_decoration = "underline 4px var(--hot)"
+    text_underline_offset = "7px"
+  end
+  rule ".plain"
+    display = "grid"
+    gap = "8px"
+  end
+  rule ".plain div"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "2px 12px"
+  end
+  rule ".plain dt"
+    color = "var(--mut)"
+  end
+  rule ".plain dd"
+    font_weight = "600"
+  end
+  rule ".clock-host .cid-stage"
+    cursor = "pointer"
+    max_width = "500px"
+  end
+  rule ".clock-host .picks"
+    margin_top = "18px"
+  end
+  rule ".clock-reply"
+    margin_top = "16px"
+    font_weight = "600"
+    font_size = "1.05rem"
+    min_height = "3em"
+  end
+  rule ".rw-grid, .sim-grid"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    gap = "36px var(--gap)"
+    align_items = "start"
+  end
+  rule ".rw-wheel.is-off .rw-gear"
+    fill = "none"
+    stroke = "#15110a"
+  end
+  rule ".rw-wheel.is-off .rw-face"
+    fill = "none"
+  end
+  rule ".big"
+    margin_top = "34px"
+    font_family = "var(--display)"
+    font_size = "clamp(30px, 3vw, 52px)"
+    line_height = "1.08"
+    text_transform = "uppercase"
+    text_wrap = "balance"
+  end
+  rule ".rw-why"
+    margin_top = "12px"
+    max_width = "50ch"
+    font_size = "1.08rem"
+    min_height = "4.8em"
+  end
+  rule ".fact[data-state=\"stale\"] .fact-wheel"
+    fill = "none"
+    stroke = "#ff6a4d"
+  end
+  rule ".fact[data-state=\"stale\"] .fact-ring"
+    stroke = "none"
+  end
+  rule ".fact[data-state=\"stale\"] text"
+    fill = "#ff6a4d"
+  end
+  rule ".fact[data-state=\"gone\"] .fact-wheel"
+    fill = "none"
+    stroke = "#8f7f55"
+    stroke_dasharray = "4 5"
+  end
+  rule ".fact[data-state=\"gone\"] .fact-ring"
+    stroke = "none"
+  end
+  rule ".fact[data-state=\"gone\"] text"
+    fill = "#c4b484"
+  end
+  rule ".steps"
+    display = "grid"
+    gap = "2px"
+  end
+  rule ".step"
+    display = "block"
+    width = "100%"
+    min_height = "44px"
+    padding = "9px 0"
+    border = "0"
+    background = "none"
+    color = "#d7cda8"
+    text_align = "left"
+  end
+  rule ".step-op"
+    display = "block"
+    font_weight = "500"
+  end
+  rule ".step:hover .step-op"
+    text_decoration = "underline 2px"
+    text_underline_offset = "5px"
+  end
+  rule ".step[aria-current=\"step\"] .step-op"
+    font_family = "var(--display)"
+    font_weight = "400"
+    font_size = "clamp(24px, 2.1vw, 36px)"
+    line_height = "1.12"
+    text_transform = "uppercase"
+    text_decoration = "none"
+    color = "#ffcb00"
+  end
+  rule ".step-note"
+    display = "block"
+    margin_top = "8px"
+    max_width = "52ch"
+    font_size = "1.05rem"
+    line_height = "1.55"
+    color = "#fff8d8"
+  end
+  rule ".tests"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "20px var(--gap)"
+  end
+  rule ".tests li"
+    max_width = "56ch"
+  end
+  rule ".tests b"
+    display = "block"
+    font_size = "1.08rem"
+    font_weight = "700"
+  end
+  rule ".leaves"
+    display = "grid"
+    gap = "16px"
+    font_size = "1.12rem"
+    line_height = "1.5"
+  end
+  rule ".leaves a"
+    font_weight = "700"
+  end
+  rule ".cmd .code"
+    white_space = "pre-wrap"
+    overflow_wrap = "break-word"
+  end
+  rule ".cmd .copy"
+    margin_top = "14px"
+  end
+  rule "#guide textarea"
+    display = "block"
+    width = "100%"
+    padding = "20px 22px"
+    border = "0"
+    border_radius = "0"
+    background = "#15110a"
+    color = "#fff8d8"
+    font_family = "var(--mono)"
+    font_size = ".84rem"
+    line_height = "1.55"
+    resize = "vertical"
+  end
+  rule "#copy-status"
+    margin_top = "14px"
+    min_height = "1.5em"
+    font_weight = "600"
+  end
+  media "(max-width: 900px)"
+    rule ".wide-art"
+      display = "none"
+    end
+    rule ".small-art"
+      display = "block"
+      padding = "20px var(--pad) 28px"
+    end
+    rule ".small-art .art"
+      max_width = "420px"
+      margin = "0 auto"
+    end
+    rule ".hero .tx"
+      position = "static"
+      width = "auto"
+      padding = "24px var(--pad) 0"
+    end
+    rule ".hero h1"
+      font_size = "clamp(54px, 16vw, 120px)"
+    end
+    rule ".hero .ask"
+      margin = "16px 0 22px"
+      max_width = "26ch"
+    end
+    rule ".hero-acts"
+      flex_direction = "row"
+      flex_wrap = "wrap"
+    end
+    rule ".ans, .rw-grid, .sim-grid, .tests"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".rw-grid .art, .sim-grid .art"
+      max_width = "560px"
+    end
+  end
+end

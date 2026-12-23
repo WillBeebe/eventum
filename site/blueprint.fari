@@ -1,0 +1,226 @@
+fari 4
+export stylesheet blueprint
+  rule ".eh"
+    padding_top = "clamp(26px, 2.8vw, 60px)"
+    padding_bottom = "clamp(26px, 2.5vw, 54px)"
+  end
+  rule ".jump"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "6px 24px"
+    margin_top = "22px"
+    font_size = ".88rem"
+    font_weight = "500"
+  end
+  rule ".fig"
+    position = "relative"
+  end
+  rule ".fig figcaption"
+    padding_top = "14px"
+    font_size = ".88rem"
+    color = "var(--mut)"
+  end
+  rule ".srcs"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "6px 24px"
+    margin_top = "22px"
+    font_family = "var(--mono)"
+    font_size = ".86rem"
+  end
+  rule ".gap>h3, .gap h3"
+    margin_bottom = "14px"
+  end
+  rule ".trio p+p"
+    margin_top = "12px"
+  end
+  rule ".lines li"
+    display = "flex"
+    flex_wrap = "wrap"
+    justify_content = "space-between"
+    gap = "2px 28px"
+    padding = "12px 0"
+    border_bottom = "1px solid var(--hair)"
+  end
+  rule ".lines b"
+    font_weight = "500"
+  end
+  rule ".lines span"
+    color = "var(--mut)"
+  end
+  rule ".life"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "8px 0"
+    margin = "4px 0 20px"
+    font_family = "var(--mono)"
+    font_size = ".92rem"
+  end
+  rule ".life li+li::before"
+    content = "\"\u2192\""
+    padding = "0 12px"
+    color = "var(--mut)"
+  end
+  rule ".no"
+    cursor = "pointer"
+    text_decoration = "none"
+  end
+  rule ".no:focus-visible"
+    outline = "none"
+  end
+  rule ".no:hover circle, .no:focus-visible circle"
+    stroke = "var(--ink)"
+    stroke_width = "3px"
+  end
+  rule ".ix"
+    padding = "clamp(48px, 4.2vw, 90px) var(--pad) 0"
+  end
+  rule ".ix h3"
+    margin_bottom = "28px"
+  end
+  rule ".ix ol"
+    display = "grid"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+    gap = "40px 46px"
+  end
+  rule ".ix li"
+    position = "relative"
+    scroll_margin_top = "24px"
+  end
+  rule ".ix li b"
+    display = "block"
+    font_weight = "600"
+    font_size = "1rem"
+    line_height = "1.35"
+    overflow_wrap = "anywhere"
+  end
+  rule ".ix li i"
+    font_style = "normal"
+  end
+  rule ".ix li p"
+    margin = "8px 0"
+    font_size = ".88rem"
+    line_height = "1.55"
+    color = "var(--mut)"
+    overflow_wrap = "anywhere"
+  end
+  rule ".ix li code"
+    display = "block"
+    font_size = ".765rem"
+    line_height = "1.5"
+    color = "var(--cite)"
+    overflow_wrap = "anywhere"
+  end
+  rule ".ix li:target"
+    outline = "3px solid var(--hot)"
+    outline_offset = "14px"
+    border_radius = "2px"
+  end
+  rule ".data"
+    width = "100%"
+    border_collapse = "collapse"
+    font_size = ".88rem"
+    line_height = "1.5"
+  end
+  rule ".data caption"
+    padding_bottom = "18px"
+    text_align = "left"
+    font_size = ".94rem"
+    color = "var(--mut)"
+  end
+  rule ".data th"
+    padding = "10px 22px 10px 0"
+    border_bottom = "2px solid currentColor"
+    text_align = "left"
+    font_weight = "600"
+    vertical_align = "bottom"
+  end
+  rule ".data td"
+    padding = "13px 22px 13px 0"
+    border_bottom = "1px solid var(--hair)"
+    vertical_align = "baseline"
+    overflow_wrap = "anywhere"
+  end
+  rule ".data tbody th"
+    padding = "13px 22px 13px 0"
+    border_bottom = "1px solid var(--hair)"
+    vertical_align = "baseline"
+  end
+  rule ".data .r"
+    text_align = "right"
+    font_variant_numeric = "tabular-nums"
+    white_space = "nowrap"
+  end
+  rule ".pop"
+    position = "fixed"
+    z_index = "40"
+    width = "min(380px, calc(100vw - 32px))"
+    padding = "18px 20px"
+    border_radius = "var(--r)"
+    background = "var(--ink)"
+    color = "var(--bg)"
+    font_size = ".86rem"
+    line_height = "1.5"
+    pointer_events = "none"
+    box_shadow = "0 18px 50px rgba(0, 0, 0, .35)"
+  end
+  rule ".pop b"
+    display = "block"
+    margin_bottom = "6px"
+    font_size = ".94rem"
+    line_height = "1.3"
+  end
+  rule ".pop i"
+    font_style = "normal"
+    margin_right = "8px"
+  end
+  rule ".pop code"
+    display = "block"
+    margin_top = "8px"
+    font_size = ".76rem"
+    overflow_wrap = "anywhere"
+  end
+  media "(max-width: 1080px)"
+    rule ".ix ol"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    end
+  end
+  media "(max-width: 900px)"
+    rule ".data thead"
+      position = "absolute"
+      width = "1px"
+      height = "1px"
+      overflow = "hidden"
+      clip_path = "inset(50%)"
+    end
+    rule ".data, .data tbody, .data tr, .data td, .data tbody th, .data caption"
+      display = "block"
+      width = "100%"
+    end
+    rule ".data tr"
+      padding = "16px 0"
+      border_bottom = "1px solid var(--hair)"
+    end
+    rule ".data td, .data tbody th"
+      padding = "2px 0"
+      border = "0"
+    end
+    rule ".data tbody th"
+      font_size = "1rem"
+    end
+    rule ".data .r"
+      text_align = "left"
+      white_space = "normal"
+    end
+    rule ".data td[data-l]::before"
+      content = "attr(data-l) \" \""
+      font_weight = "600"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".ix ol"
+      grid_template_columns = "minmax(0, 1fr)"
+      gap = "30px"
+    end
+  end
+end
