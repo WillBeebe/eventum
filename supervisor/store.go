@@ -1299,9 +1299,16 @@ func (s *Store) ListOutboxBySwarm(ctx context.Context, swarmID string) ([]Outbox
 	return out, rows.Err()
 }
 
-// ReviewWatchStore returns a reviewwatch.Store backed by the same SQLite database.
+// ReviewWatchStore returns the active-mode reviewwatch.Store backed by the same SQLite database.
 func (s *Store) ReviewWatchStore() reviewwatch.Store {
 	return &rwSQLiteAdapter{store: s}
+}
+
+// ShadowReviewWatchStore returns an isolated shadow-mode reviewwatch.Store backed
+// by the same SQLite database under a "shadow:" namespace prefix so shadow-mode
+// probing never mutates active reviewwatch state.
+func (s *Store) ShadowReviewWatchStore() reviewwatch.Store {
+	return &rwSQLiteAdapter{store: s, prefix: shadowRWPrefix}
 }
 
 func getOutboxByKeyLocked(ctx context.Context, db *sql.DB, key string) (OutboxRecord, bool, error) {

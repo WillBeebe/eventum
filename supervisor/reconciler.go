@@ -2,8 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -22,10 +20,13 @@ import (
 // Reconciler drives deterministic periodic observation and bounded WatchPort
 // remediation across reviewwatch, dispatchwatch, accordwatch, and treewatch.
 type Reconciler struct {
-	cfg     Config
-	store   *Store
-	limiter *RateLimiter
-	rw      *reviewwatch.Reconciler
+	cfg         Config
+	store       *Store
+	limiter     *RateLimiter
+	rw          *reviewwatch.Reconciler
+	rwBuf       *rwBufferedStore
+	shadowRW    *reviewwatch.Reconciler
+	shadowRWBuf *rwBufferedStore
 
 	tickMu      sync.Mutex
 	pendingHook sync.Mutex
@@ -69,24 +70,35 @@ func NewReconciler(store *Store, cfg Config) (*Reconciler, error) {
 		limiter: NewRateLimiter(cfg.PerSwarmRatePerMin, cfg.GlobalRatePerMin, store),
 	}
 
-	rwRec, err := reviewwatch.NewReconciler(reviewwatch.Config{
-		Clock:                  cfg.Clock,
-		Store:                  store.ReviewWatchStore(),
-		Port:                   nil, // Never invoke ReviewPort directly; supervisor routes effects over WatchPort.
-		ProbeInitialInterval:   cfg.ReviewProbeInitial,
-		MaxProbesPerAssignment: cfg.ReviewMaxProbes,
-		BackoffMultiplier:      2,
-		ProbeHook: func(_ context.Context, ob reviewwatch.ReviewObligation, probeID string) error {
-			rec.pendingHook.Lock()
-			rec.rwEmissions = append(rec.rwEmissions, rwEmittedAction{ob: ob, probeID: probeID})
-			rec.pendingHook.Unlock()
-			return nil
-		},
-	})
+	newRW := func(rwStore reviewwatch.Store) (*reviewwatch.Reconciler, error) {
+		return reviewwatch.NewReconciler(reviewwatch.Config{
+			Clock:                  cfg.Clock,
+			Store:                  rwStore,
+			Port:                   nil, // Never invoke ReviewPort directly; supervisor routes effects over WatchPort.
+			ProbeInitialInterval:   cfg.ReviewProbeInitial,
+			MaxProbesPerAssignment: cfg.ReviewMaxProbes,
+			BackoffMultiplier:      2,
+			ProbeHook: func(_ context.Context, ob reviewwatch.ReviewObligation, probeID string) error {
+				rec.pendingHook.Lock()
+				rec.rwEmissions = append(rec.rwEmissions, rwEmittedAction{ob: ob, probeID: probeID})
+				rec.pendingHook.Unlock()
+				return nil
+			},
+		})
+	}
+	rec.rwBuf = newRWBufferedStore(store.ReviewWatchStore())
+	rwRec, err := newRW(rec.rwBuf)
 	if err != nil {
 		return nil, err
 	}
 	rec.rw = rwRec
+
+	rec.shadowRWBuf = newRWBufferedStore(store.ShadowReviewWatchStore())
+	shadowRWRec, err := newRW(rec.shadowRWBuf)
+	if err != nil {
+		return nil, err
+	}
+	rec.shadowRW = shadowRWRec
 	return rec, nil
 }
 
@@ -304,11 +316,18 @@ func (r *Reconciler) reconcileReviewObligation(
 ) {
 	ev := buildReviewEventFromWatch(sw.SwarmID, obSnap, ob, obsTrack, now)
 
+	rwRec, rwBuf := r.rw, r.rwBuf
+	if shadow {
+		rwRec, rwBuf = r.shadowRW, r.shadowRWBuf
+	}
+	rwBuf.Reset()
+	defer rwBuf.Reset()
+
 	r.pendingHook.Lock()
 	r.rwEmissions = nil
 	r.pendingHook.Unlock()
 
-	_, rwDec, err := r.rw.ProcessSingleEvent(ctx, ev)
+	_, rwDec, err := rwRec.ProcessSingleEvent(ctx, ev)
 	r.pendingHook.Lock()
 	probed := slices.Clone(r.rwEmissions)
 	r.rwEmissions = nil
@@ -320,12 +339,16 @@ func (r *Reconciler) reconcileReviewObligation(
 		return
 	}
 
+	blocked := false
 	for _, p := range probed {
 		effKey := fmt.Sprintf("rw_probe_%s", p.probeID)
-		r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
+		_, rl := r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
 			"probe_review", string(rwDec.ReasonCode), effKey, TargetProbe, sw.ParentSwarmID,
 			map[string]any{"probe_id": p.probeID, "state": string(rwDec.State)},
 			shadow, paused, now, res)
+		if paused || (!shadow && rl) {
+			blocked = true
+		}
 	}
 
 	switch rwDec.Action {
@@ -334,27 +357,41 @@ func (r *Reconciler) reconcileReviewObligation(
 		if effKey == "" {
 			effKey = fmt.Sprintf("rw_repair_%s_%s_%d_%d", sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch)
 		}
+		var rl bool
 		if ob.ProbeEligible || ob.Orphaned || ob.ConfirmedLoss {
-			r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
+			_, rl = r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
 				"probe_review_repair", string(rwDec.ReasonCode), effKey, TargetProbe, sw.ParentSwarmID,
 				map[string]any{"state": string(rwDec.State), "confirmed_loss": ob.ConfirmedLoss},
 				shadow, paused, now, res)
 		} else {
-			r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
+			_, rl = r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
 				"escalate_review", string(rwDec.ReasonCode), effKey, TargetEscalate, sw.ParentSwarmID,
 				map[string]any{"state": string(rwDec.State)},
 				shadow, paused, now, res)
 		}
+		if paused || (!shadow && rl) {
+			blocked = true
+		}
 	default:
 		if rwDec.NeedsAttention && rwDec.State == reviewwatch.StateNeedsAttention && len(probed) == 0 {
 			effKey := fmt.Sprintf("rw_esc_%s_%s_%d_%d", sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch)
-			r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
+			_, rl := r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
 				"escalate_review", string(rwDec.ReasonCode), effKey, TargetEscalate, sw.ParentSwarmID,
 				map[string]any{"state": string(rwDec.State)},
 				shadow, paused, now, res)
+			if paused || (!shadow && rl) {
+				blocked = true
+			}
 		} else if len(probed) == 0 && (rwDec.State == reviewwatch.StateSafetyHold || rwDec.Action == "noop_terminal") {
 			r.logStateChangeIfChanged(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch,
 				WatcherReviewWatch, rwDec.Action, string(rwDec.ReasonCode), shadow, now, res)
+		}
+	}
+
+	if !blocked {
+		if cerr := rwBuf.Commit(ctx); cerr != nil {
+			res.SwarmErrors[sw.SwarmID] = cerr.Error()
+			res.Errors = append(res.Errors, fmt.Sprintf("%s/%s: %v", sw.SwarmID, ob.ObligationID, cerr))
 		}
 	}
 }
@@ -428,33 +465,47 @@ func (r *Reconciler) reconcileDispatchObligation(
 			WatcherDispatchWatch, string(dec.Action), string(dec.Reason), dec.EffectKey, TargetProbe, sw.ParentSwarmID,
 			map[string]any{"attempt": dec.Attempt, "phase": string(dec.NextState.Phase)},
 			shadow, paused, now, res)
-		if shadow || !rateLimited {
+		if !paused && (shadow || !rateLimited) {
 			_ = dispatched
 			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, dec.NextState, now)
 		} else {
-			// Preserve ConditionSince without advancing AttemptCount when rate-limited.
-			keep := prev
-			keep.SwarmID = dec.NextState.SwarmID
-			keep.ObligationID = dec.NextState.ObligationID
-			keep.Generation = dec.NextState.Generation
-			keep.Epoch = dec.NextState.Epoch
-			keep.Phase = dispatchwatch.PhaseObserving
-			keep.ActiveReason = dec.NextState.ActiveReason
-			keep.ConditionSince = dec.NextState.ConditionSince
-			keep.LastEvaluatedAt = dec.NextState.LastEvaluatedAt
-			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, keep, now)
+			// Freeze attempt progression while paused or rate-limited while preserving ConditionSince.
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, preserveDispatchState(prev, dec), now)
 		}
 	case dispatchwatch.ActionEscalateAttention:
 		_, rateLimited := r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch,
 			WatcherDispatchWatch, string(dec.Action), string(dec.Reason), dec.EffectKey, TargetEscalate, sw.ParentSwarmID,
 			map[string]any{"attempt": dec.Attempt, "phase": string(dec.NextState.Phase)},
 			shadow, paused, now, res)
-		if shadow || !rateLimited {
+		if !paused && (shadow || !rateLimited) {
 			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, dec.NextState, now)
+		} else {
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, preserveDispatchState(prev, dec), now)
 		}
 	case dispatchwatch.ActionDeadLetterLatch:
+		if paused {
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, preserveDispatchState(prev, dec), now)
+			if _, err := r.logDecision(ctx, DecisionLogEntry{
+				RecordedAt:   now.Format(sqliteTimeFormat),
+				Tick:         tick,
+				SwarmID:      sw.SwarmID,
+				ObligationID: ob.ObligationID,
+				Watcher:      WatcherDispatchWatch,
+				Action:       "paused_suppressed:" + string(dec.Action),
+				ReasonCode:   string(dec.Reason),
+				Generation:   ob.Generation,
+				Epoch:        ob.Epoch,
+				EffectKey:    dec.EffectKey,
+				Shadow:       shadow,
+				Dispatched:   false,
+				PayloadJSON:  mustPayloadJSON(map[string]any{"attempt": dec.Attempt, "phase": string(dec.NextState.Phase)}),
+			}); err == nil {
+				res.DecisionsLogged++
+			}
+			return
+		}
 		_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, sw.SwarmID, dec.NextState, now)
-		if !shadow && !paused {
+		if !shadow {
 			_ = r.store.LatchDeadLetter(ctx, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, string(dec.Reason), now)
 		}
 		res.DeadLetteredCount++
@@ -551,20 +602,45 @@ func (r *Reconciler) reconcileAccordObligation(
 			WatcherAccordWatch, string(dec.Action), string(dec.Reason), dec.EffectKey, TargetProbe, sw.ParentSwarmID,
 			map[string]any{"attempt": dec.AttemptNumber, "target_voter": dec.TargetVoterID, "phase": string(dec.Phase)},
 			shadow, paused, now, res)
-		if shadow || !rateLimited {
+		if !paused && (shadow || !rateLimited) {
 			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, dec.NextState, now)
+		} else {
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, preserveAccordState(prev, in), now)
 		}
 	case accordwatch.ActionEscalateAttention:
 		_, rateLimited := r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch,
 			WatcherAccordWatch, string(dec.Action), string(dec.Reason), dec.EffectKey, TargetEscalate, sw.ParentSwarmID,
 			map[string]any{"attempt": dec.AttemptNumber, "incapable_voters": dec.IncapableVoters, "phase": string(dec.Phase)},
 			shadow, paused, now, res)
-		if shadow || !rateLimited {
+		if !paused && (shadow || !rateLimited) {
 			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, dec.NextState, now)
+		} else {
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, preserveAccordState(prev, in), now)
 		}
 	case accordwatch.ActionDeadLetterLatch:
+		if paused {
+			_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, preserveAccordState(prev, in), now)
+			if _, err := r.logDecision(ctx, DecisionLogEntry{
+				RecordedAt:   now.Format(sqliteTimeFormat),
+				Tick:         tick,
+				SwarmID:      sw.SwarmID,
+				ObligationID: ob.ObligationID,
+				Watcher:      WatcherAccordWatch,
+				Action:       "paused_suppressed:" + string(dec.Action),
+				ReasonCode:   string(dec.Reason),
+				Generation:   ob.Generation,
+				Epoch:        ob.Epoch,
+				EffectKey:    dec.EffectKey,
+				Shadow:       shadow,
+				Dispatched:   false,
+				PayloadJSON:  mustPayloadJSON(map[string]any{"attempt": dec.AttemptNumber, "phase": string(dec.Phase)}),
+			}); err == nil {
+				res.DecisionsLogged++
+			}
+			return
+		}
 		_ = r.store.SaveWatcherState(ctx, stateKey, WatcherAccordWatch, sw.SwarmID, dec.NextState, now)
-		if !shadow && !paused {
+		if !shadow {
 			_ = r.store.LatchDeadLetter(ctx, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, string(dec.Reason), now)
 		}
 		res.DeadLetteredCount++
@@ -646,21 +722,32 @@ func (r *Reconciler) reconcileTreeLineage(
 		res.Errors = append(res.Errors, fmt.Sprintf("lineage reduce: %v", err))
 		return
 	}
-	if err := r.store.SaveWatcherState(ctx, prefix, WatcherTreeWatch, ControlSwarmID, out.State, now); err != nil {
-		res.Errors = append(res.Errors, fmt.Sprintf("lineage save: %v", err))
-		return
-	}
-
+	nextState := out.State.Clone()
 	for _, eff := range out.Effects {
 		if eff.ChildStallAdvisory == nil {
 			continue
 		}
 		adv := eff.ChildStallAdvisory
 		obID := obligationIDForKey("lineage:" + adv.ChildSwarmID)
-		r.handleActionEmission(ctx, tick, adv.ChildSwarmID, obID, 0, adv.BoardSeq,
+		_, rateLimited := r.handleActionEmission(ctx, tick, adv.ChildSwarmID, obID, 0, adv.BoardSeq,
 			WatcherTreeWatch, string(eff.Kind), string(adv.ReasonCode), eff.EffectKey, TargetEscalate, adv.ParentSwarmID,
 			map[string]any{"parent_swarm_id": adv.ParentSwarmID, "obligation_class": string(adv.ObligationClass), "stuck_seconds": adv.StuckSeconds},
 			shadow, paused, now, res)
+		if paused || (!shadow && rateLimited) {
+			// Preserve updated observation timestamps/edges while rolling back
+			// advisory emission counters and DeadLetterEscalated latch.
+			tr := nextState.Children[adv.ChildSwarmID]
+			prevTr := prev.Children[adv.ChildSwarmID]
+			tr.AdvisoryCount = prevTr.AdvisoryCount
+			tr.HasEmittedAdvisory = prevTr.HasEmittedAdvisory
+			tr.LastAdvisoryUnixSec = prevTr.LastAdvisoryUnixSec
+			tr.DeadLetterEscalated = prevTr.DeadLetterEscalated
+			nextState.Children[adv.ChildSwarmID] = tr
+		}
+	}
+	if err := r.store.SaveWatcherState(ctx, prefix, WatcherTreeWatch, ControlSwarmID, nextState, now); err != nil {
+		res.Errors = append(res.Errors, fmt.Sprintf("lineage save: %v", err))
+		return
 	}
 }
 
@@ -696,9 +783,9 @@ func (r *Reconciler) reconcileBridgeWatch(
 		recKey = tr.InFlightEffectKey
 		if !treewatch.BridgeNeedsReconnect(bState, onlinePeers, activeRemoteTasks) {
 			recOutcome = treewatch.ReconnectSucceeded
-		} else if !shadow && track.PendingEffectKey == tr.InFlightEffectKey && (track.LastFailed || bridge.HasError || bState == treewatch.BridgeStateUnavailable || now.Unix()-track.LastAttemptAt >= treewatch.BridgeBackoffSec(tr.InFlightAttempt)) {
+		} else if !paused && !shadow && track.PendingEffectKey == tr.InFlightEffectKey && (track.LastFailed || bridge.HasError || bState == treewatch.BridgeStateUnavailable || now.Unix()-track.LastAttemptAt >= treewatch.BridgeBackoffSec(tr.InFlightAttempt)) {
 			recOutcome = treewatch.ReconnectFailed
-		} else if shadow {
+		} else if !paused && shadow {
 			// In shadow mode, progress cleanly through the deterministic backoff schedule on subsequent ticks.
 			if now.Unix()-track.LastAttemptAt >= treewatch.BridgeBackoffSec(tr.InFlightAttempt) {
 				recOutcome = treewatch.ReconnectFailed
@@ -728,7 +815,27 @@ func (r *Reconciler) reconcileBridgeWatch(
 		switch eff.Kind {
 		case treewatch.EffectBridgeReconnect:
 			br := eff.BridgeReconnect
-			if shadow || paused {
+			if paused {
+				// Freeze bridge attempt counters and in-flight state while paused.
+				if _, lerr := r.logDecision(ctx, DecisionLogEntry{
+					RecordedAt:   now.Format(sqliteTimeFormat),
+					Tick:         tick,
+					SwarmID:      ControlSwarmID,
+					ObligationID: BridgeObligationID,
+					Watcher:      WatcherBridgeWatch,
+					Action:       "paused_suppressed:" + string(eff.Kind),
+					ReasonCode:   string(br.ReasonCode),
+					Epoch:        br.Epoch,
+					EffectKey:    eff.EffectKey,
+					Shadow:       shadow,
+					Dispatched:   false,
+					PayloadJSON:  mustPayloadJSON(map[string]any{"bridge_id": br.BridgeID, "attempt": br.Attempt, "backoff_s": br.BackoffSeconds}),
+				}); lerr == nil {
+					res.DecisionsLogged++
+				}
+				continue
+			}
+			if shadow {
 				track = bridgeOutcomeTrack{PendingEffectKey: eff.EffectKey, LastAttemptAt: now.Unix()}
 				_ = r.store.SaveWatcherState(ctx, outcomeKey, WatcherBridgeWatch, ControlSwarmID, track, now)
 				_ = r.store.SaveWatcherState(ctx, prefix, WatcherBridgeWatch, ControlSwarmID, out.State, now)
@@ -742,7 +849,7 @@ func (r *Reconciler) reconcileBridgeWatch(
 					ReasonCode:   string(br.ReasonCode),
 					Epoch:        br.Epoch,
 					EffectKey:    eff.EffectKey,
-					Shadow:       shadow,
+					Shadow:       true,
 					Dispatched:   false,
 					PayloadJSON:  mustPayloadJSON(map[string]any{"bridge_id": br.BridgeID, "attempt": br.Attempt, "backoff_s": br.BackoffSeconds}),
 				}); lerr == nil {
@@ -815,9 +922,38 @@ func (r *Reconciler) reconcileBridgeWatch(
 			r.finishBridgeReconnectAttempt(ctx, tick, eff, br, rcRes, rcErr, outcomeKey, now, res)
 		case treewatch.EffectBridgeEscalate:
 			be := eff.BridgeEscalate
+			if paused {
+				if _, lerr := r.logDecision(ctx, DecisionLogEntry{
+					RecordedAt:   now.Format(sqliteTimeFormat),
+					Tick:         tick,
+					SwarmID:      ControlSwarmID,
+					ObligationID: BridgeObligationID,
+					Watcher:      WatcherBridgeWatch,
+					Action:       "paused_suppressed:" + string(eff.Kind),
+					ReasonCode:   string(be.ReasonCode),
+					Epoch:        be.Epoch,
+					EffectKey:    eff.EffectKey,
+					Shadow:       shadow,
+					Dispatched:   false,
+					PayloadJSON:  mustPayloadJSON(map[string]any{"bridge_id": be.BridgeID, "failed_attempts": be.FailedAttempts}),
+				}); lerr == nil {
+					res.DecisionsLogged++
+				}
+				continue
+			}
+			if !shadow && primarySwarm != "" {
+				escKey := fmt.Sprintf("tw_bridge_esc_%s_%d_%d", primarySwarm, be.Epoch, be.FailedAttempts)
+				_, rateLimited := r.handleActionEmission(ctx, tick, primarySwarm, BridgeObligationID, 0, be.Epoch,
+					WatcherBridgeWatch, string(eff.Kind), string(be.ReasonCode), escKey, TargetEscalate, "",
+					map[string]any{"bridge_id": be.BridgeID, "failed_attempts": be.FailedAttempts},
+					false, false, now, res)
+				if rateLimited {
+					continue
+				}
+			}
 			_ = r.store.SaveWatcherState(ctx, prefix, WatcherBridgeWatch, ControlSwarmID, out.State, now)
 			res.DeadLetteredCount++
-			if !shadow && !paused {
+			if !shadow {
 				_ = r.store.LatchDeadLetter(ctx, ControlSwarmID, BridgeObligationID, 0, be.Epoch, string(be.ReasonCode), now)
 			}
 			if _, lerr := r.logDecision(ctx, DecisionLogEntry{
@@ -835,13 +971,6 @@ func (r *Reconciler) reconcileBridgeWatch(
 				PayloadJSON:  mustPayloadJSON(map[string]any{"bridge_id": be.BridgeID, "failed_attempts": be.FailedAttempts}),
 			}); lerr == nil {
 				res.DecisionsLogged++
-			}
-			if !shadow && !paused && primarySwarm != "" {
-				escKey := fmt.Sprintf("tw_bridge_esc_%s_%d_%d", primarySwarm, be.Epoch, be.FailedAttempts)
-				r.handleActionEmission(ctx, tick, primarySwarm, BridgeObligationID, 0, be.Epoch,
-					WatcherBridgeWatch, string(eff.Kind), string(be.ReasonCode), escKey, TargetEscalate, "",
-					map[string]any{"bridge_id": be.BridgeID, "failed_attempts": be.FailedAttempts},
-					false, false, now, res)
 			}
 		}
 	}
@@ -943,7 +1072,7 @@ func (r *Reconciler) handleActionEmission(
 ) (dispatched bool, rateLimited bool) {
 	if shadow || paused {
 		act := action
-		if paused && !shadow {
+		if paused {
 			act = "paused_suppressed:" + action
 		}
 		if _, err := r.logDecision(ctx, DecisionLogEntry{
@@ -1206,233 +1335,4 @@ func (r *Reconciler) updateSwarmBoardSeq(ctx context.Context, swarmID string, sn
 		_ = r.store.SaveWatcherState(ctx, key, WatcherTreeWatch, swarmID, prev, now)
 	}
 	return prev.Seq, nil
-}
-
-func buildReviewEventFromWatch(swarmID string, snap nectere.WatchObligationsSnapshot, ob nectere.WatchObligation, obsTrack observedConditionState, now time.Time) nectere.ReviewEvent {
-	kind := nectere.EventAssignmentChanged
-	settled := isTerminalWatchState(ob.State)
-	if settled {
-		kind = nectere.EventStageSettled
-	} else if ob.ConfirmedLoss {
-		kind = nectere.EventAttemptLost
-	}
-
-	assignState := nectere.AssignmentRunning
-	if ob.ConfirmedLoss {
-		assignState = nectere.AssignmentLost
-	} else if isUnleasedWatchState(ob.State) {
-		assignState = nectere.AssignmentAssigned
-	}
-
-	assignedAt := time.Unix(obsTrack.ChangedAt, 0).UTC()
-	assign := &nectere.ReviewAssignment{
-		AssignmentID:  fmt.Sprintf("%s_%d_%d", ob.ObligationID, ob.Generation, ob.Epoch),
-		Epoch:         ob.Epoch,
-		State:         assignState,
-		LossConfirmed: ob.ConfirmedLoss,
-		AssignedAt:    assignedAt,
-		ReasonRef:     ob.ReasonCode,
-	}
-
-	var activeJob *nectere.BuildBrokerJobRef
-	if !settled && !ob.ConfirmedLoss && !ob.SafetyHold && !ob.ProbeEligible && strings.EqualFold(ob.State, "running") {
-		activeJob = &nectere.BuildBrokerJobRef{
-			JobID:     "watch_job_" + ob.ObligationID,
-			Status:    nectere.JobStatusRunning,
-			UpdatedAt: now,
-		}
-	}
-
-	ev := nectere.ReviewEvent{
-		SourceID: "watchport:" + swarmID,
-		Kind:     kind,
-		Epoch:    ob.Epoch,
-		Scope: nectere.ReviewScope{
-			SwarmID:  swarmID,
-			TaskName: ob.ObligationID,
-			StageID:  "watch",
-		},
-		Subject: nectere.ReviewSubject{
-			SwarmID:         swarmID,
-			TaskName:        ob.ObligationID,
-			ProtocolID:      "watchport",
-			StageID:         "watch",
-			Generation:      ob.Generation,
-			RequiresWitness: true,
-			Settled:         settled,
-			StageTerminal:   settled,
-		},
-		Slot: nectere.ReviewSlotRef{
-			SlotID:                   ob.ObligationID,
-			PinnedReviewer:           boolString(ob.Pinned, "pinned_reviewer"),
-			PolicyAllowsSubstitution: !ob.Pinned,
-		},
-		Assignment: assign,
-		Job:        activeJob,
-		ReasonCode: ob.ReasonCode,
-		OccurredAt: now,
-	}
-	if ob.SafetyHold {
-		ev.Kind = nectere.EventDissentRecorded
-		ev.Verdict = &nectere.ReviewVerdict{
-			VerdictID:    fmt.Sprintf("hold_%s_%d_%d", ob.ObligationID, ob.Generation, ob.Epoch),
-			SlotID:       ob.ObligationID,
-			AssignmentID: assign.AssignmentID,
-			Epoch:        ob.Epoch,
-			Decision:     nectere.VerdictDissent,
-			Approve:      false,
-			ReasonRef:    ob.ReasonCode,
-		}
-	}
-	_ = snap
-	return ev
-}
-
-func classifyObligationWatcher(ob nectere.WatchObligation) WatcherKind {
-	cls := strings.ToLower(ob.Class)
-	if cls == "witness_review" || cls == "review" || cls == "review_slot" || strings.Contains(cls, "review") {
-		return WatcherReviewWatch
-	}
-	st := strings.ToLower(ob.State)
-	if cls == "accord" || cls == "accord_gate" || cls == "quorum" || strings.Contains(cls, "accord") ||
-		accordwatch.Phase(st).IsOpen() {
-		return WatcherAccordWatch
-	}
-	return WatcherDispatchWatch
-}
-
-func isTerminalWatchState(state string) bool {
-	switch strings.ToLower(state) {
-	case "completed", "cancelled", "canceled", "resolved", "settled", "terminal", "closed", "failed", "aborted", "expired":
-		return true
-	default:
-		return false
-	}
-}
-
-func isUnleasedWatchState(state string) bool {
-	switch strings.ToLower(state) {
-	case "pending", "ready", "waiting", "unleased", "orphaned", "blocked":
-		return true
-	default:
-		return false
-	}
-}
-
-func countReadyUnleased(obs []nectere.WatchObligation) int {
-	n := 0
-	for _, ob := range obs {
-		if isUnleasedWatchState(ob.State) {
-			n++
-		}
-	}
-	return n
-}
-
-func countActiveLeases(obs []nectere.WatchObligation) int {
-	n := 0
-	for _, ob := range obs {
-		if strings.EqualFold(ob.State, "running") || strings.EqualFold(ob.State, "active") || strings.EqualFold(ob.State, "leased") {
-			n++
-		}
-	}
-	return n
-}
-
-func mapBridgeState(b nectere.WatchBridgeStatus) treewatch.BridgeState {
-	switch strings.ToLower(b.State) {
-	case "connected", "healthy":
-		if b.HasError {
-			return treewatch.BridgeStateDegraded
-		}
-		return treewatch.BridgeStateHealthy
-	case "degraded", "reconnecting":
-		return treewatch.BridgeStateDegraded
-	case "unavailable", "disconnected", "error":
-		return treewatch.BridgeStateUnavailable
-	default:
-		if b.HasError {
-			return treewatch.BridgeStateUnavailable
-		}
-		return treewatch.BridgeStateDegraded
-	}
-}
-
-func mergeBridgeStatus(cur, next nectere.WatchBridgeStatus) nectere.WatchBridgeStatus {
-	if !cur.Configured {
-		return next
-	}
-	if strings.EqualFold(next.State, "unavailable") || strings.EqualFold(next.State, "disconnected") {
-		cur.State = next.State
-	} else if strings.EqualFold(next.State, "degraded") && !strings.EqualFold(cur.State, "unavailable") {
-		cur.State = next.State
-	}
-	cur.HasError = cur.HasError || next.HasError
-	if next.Attempt > cur.Attempt {
-		cur.Attempt = next.Attempt
-	}
-	return cur
-}
-
-func obligationIDForKey(raw string) string {
-	d, err := contract.CanonicalDigest(raw)
-	if err != nil {
-		return BridgeObligationID
-	}
-	return string(d)
-}
-
-func mustPayloadJSON(v any) string {
-	if v == nil {
-		return "{}"
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
-}
-
-func watchHTTPStatus(err error) int {
-	var we *nectere.WatchPortError
-	if errors.As(err, &we) {
-		return we.StatusCode
-	}
-	return 0
-}
-
-func watchErrorCode(err error) string {
-	var we *nectere.WatchPortError
-	if errors.As(err, &we) && we.Code != "" {
-		return we.Code
-	}
-	r := contract.ReasonOf(err)
-	if r != contract.ReasonNone {
-		return string(r)
-	}
-	return "watchport_error"
-}
-
-func classifyWatchErrorAction(err error, fallback string) string {
-	if nectere.IsWatchForbidden(err) {
-		return "watchport_forbidden_403"
-	}
-	if nectere.IsWatchConflict(err) {
-		return "watchport_conflict_409"
-	}
-	return fallback
-}
-
-func boolString(ok bool, val string) string {
-	if ok {
-		return val
-	}
-	return ""
-}
-
-func boolToInt(ok bool) int {
-	if ok {
-		return 1
-	}
-	return 0
 }
