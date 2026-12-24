@@ -1263,6 +1263,22 @@ func (r *Reconciler) logStateChangeIfChanged(
 	now time.Time,
 	res *TickResult,
 ) {
+	keyPrefix := "lastlog|"
+	if shadow {
+		keyPrefix = "shadow:lastlog|"
+	}
+	stateKey := keyPrefix + string(watcher) + "|" + swarmID + "|" + obligationID
+	type loggedState struct {
+		Action     string `json:"action"`
+		ReasonCode string `json:"reason_code"`
+		Generation uint64 `json:"generation"`
+		Epoch      uint64 `json:"epoch"`
+	}
+	cur := loggedState{Action: action, ReasonCode: reasonCode, Generation: gen, Epoch: epoch}
+	var prev loggedState
+	if found, err := r.store.LoadWatcherState(ctx, stateKey, &prev); err == nil && found && prev == cur {
+		return
+	}
 	if _, err := r.logDecision(ctx, DecisionLogEntry{
 		RecordedAt:   now.Format(sqliteTimeFormat),
 		Tick:         tick,
@@ -1278,6 +1294,7 @@ func (r *Reconciler) logStateChangeIfChanged(
 		PayloadJSON:  "{}",
 	}); err == nil {
 		res.DecisionsLogged++
+		_ = r.store.SaveWatcherState(ctx, stateKey, watcher, swarmID, cur, now)
 	}
 }
 
