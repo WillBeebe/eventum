@@ -308,6 +308,12 @@ func initAndBumpLeaseEpoch(ctx context.Context, db *sql.DB, opts StoreOptions, n
 		}
 	}()
 
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE effect_outbox SET status = ?, updated_at = ? WHERE status = ? AND last_http_status = 404`,
+		string(OutboxNotFound404), nowStr, string(OutboxPending)); err != nil {
+		return 0, contract.WrapError(contract.ErrKindPermanent, contract.ReasonCorruptState, "backfill 404 outbox rows", err)
+	}
+
 	var prevEpoch int64
 	err = conn.QueryRowContext(ctx, `SELECT lease_epoch FROM lease_meta WHERE id = 1`).Scan(&prevEpoch)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -928,7 +934,7 @@ func (s *Store) CompleteEffectAttempt(
 		if errCode != "" {
 			lt.LastErrorCode = errCode
 		}
-		if status == OutboxDeadLetter || status == OutboxRejected403 || status == OutboxConflict409 ||
+		if status == OutboxDeadLetter || status == OutboxRejected403 || status == OutboxNotFound404 || status == OutboxConflict409 ||
 			(status != OutboxDispatched && lt.AttemptCount >= maxAttempts) {
 			lt.DeadLettered = true
 			if status == OutboxPending && lt.AttemptCount >= maxAttempts {

@@ -271,6 +271,9 @@ func classifyWatchErrorAction(err error, fallback string) string {
 	if nectere.IsWatchForbidden(err) {
 		return "watchport_forbidden_403"
 	}
+	if nectere.IsWatchNotFound(err) {
+		return "watchport_not_found_404"
+	}
 	if nectere.IsWatchConflict(err) {
 		return "watchport_conflict_409"
 	}

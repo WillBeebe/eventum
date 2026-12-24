@@ -176,3 +176,65 @@ func TestReconciler_BridgeObligationNotRoutedToDispatchWatch(t *testing.T) {
 		t.Fatalf("countActiveLeases(bridge) = %d, want 0", got)
 	}
 }
+
+func TestReconciler_NotFound404TerminalOutboxAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "nf404.db")
+	t0 := time.Date(2030, 5, 1, 12, 0, 0, 0, time.UTC)
+	clk := testkit.NewFakeClock(t0)
+
+	st, err := OpenStore(ctx, dbPath, StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	// Seed a legacy pending 404 row and a pending 429 row; reopen should only backfill 404.
+	if _, err := st.db.ExecContext(ctx,
+		`INSERT INTO effect_outbox(effect_key, swarm_id, obligation_id, generation, epoch, watcher, action, target_kind, status, attempt_count, last_http_status, last_error_code, payload_json, created_at, updated_at)
+		 VALUES ('k404','swm-a',?,1,1,'dispatchwatch','probe_dispatch','probe','pending',1,404,'not_found','{}',?,?),
+		        ('k429','swm-a',?,1,1,'reviewwatch','probe_review','probe','pending',1,429,'overloaded','{}',?,?)`,
+		testObDispatch, t0.Format(sqliteTimeFormat), t0.Format(sqliteTimeFormat),
+		testObReview, t0.Format(sqliteTimeFormat), t0.Format(sqliteTimeFormat)); err != nil {
+		t.Fatalf("seed outbox: %v", err)
+	}
+	_ = st.Close()
+
+	st2, err := OpenStore(ctx, dbPath, StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
+	if err != nil {
+		t.Fatalf("reopen OpenStore: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+
+	rep, err := st2.BuildStatusReport(ctx)
+	if err != nil {
+		t.Fatalf("BuildStatusReport: %v", err)
+	}
+	if rep.ActiveOutboxCount != 1 {
+		t.Fatalf("expected ActiveOutboxCount=1 after 404 backfill (keeping 429), got %d", rep.ActiveOutboxCount)
+	}
+	var st404, st429 string
+	_ = st2.db.QueryRowContext(ctx, `SELECT status FROM effect_outbox WHERE effect_key = 'k404'`).Scan(&st404)
+	_ = st2.db.QueryRowContext(ctx, `SELECT status FROM effect_outbox WHERE effect_key = 'k429'`).Scan(&st429)
+	if st404 != string(OutboxNotFound404) || st429 != string(OutboxPending) {
+		t.Fatalf("unexpected statuses after backfill: k404=%q k429=%q", st404, st429)
+	}
+
+	// Verify live 404 classifies as watchport_not_found_404 and marks latch dead-lettered + outbox not_found_404.
+	nfErr := &nectere.WatchPortError{StatusCode: 404, Code: "not_found", Message: "obligation not found"}
+	if got := classifyWatchErrorAction(nfErr, "probe_failed"); got != "watchport_not_found_404" {
+		t.Fatalf("classifyWatchErrorAction(404) = %q, want watchport_not_found_404", got)
+	}
+	if _, err := st2.db.ExecContext(ctx,
+		`INSERT INTO effect_outbox(effect_key, swarm_id, obligation_id, generation, epoch, watcher, action, target_kind, status, attempt_count, last_http_status, last_error_code, payload_json, created_at, updated_at)
+		 VALUES ('k404live','swm-b',?,1,1,'dispatchwatch','probe_dispatch','probe','pending',1,0,'','{}',?,?)`,
+		testObDispatch, t0.Format(sqliteTimeFormat), t0.Format(sqliteTimeFormat)); err != nil {
+		t.Fatalf("seed live outbox: %v", err)
+	}
+	lt, err := st2.CompleteEffectAttempt(ctx, "k404live", "swm-b", testObDispatch, 1, 1, OutboxNotFound404, 404, "not_found", 3, t0)
+	if err != nil {
+		t.Fatalf("CompleteEffectAttempt: %v", err)
+	}
+	if !lt.DeadLettered {
+		t.Fatalf("expected DeadLettered=true on OutboxNotFound404, got %+v", lt)
+	}
+}

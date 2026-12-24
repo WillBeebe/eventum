@@ -1008,6 +1008,9 @@ func (r *Reconciler) finishBridgeReconnectAttempt(
 		if nectere.IsWatchForbidden(rcErr) {
 			status = OutboxRejected403
 			action = "watchport_forbidden_403"
+		} else if nectere.IsWatchNotFound(rcErr) {
+			status = OutboxNotFound404
+			action = "watchport_not_found_404"
 		} else if nectere.IsWatchConflict(rcErr) {
 			status = OutboxConflict409
 			action = "watchport_conflict_409"
@@ -1211,6 +1214,9 @@ func (r *Reconciler) handleActionEmission(
 		if nectere.IsWatchForbidden(callErr) {
 			status = OutboxRejected403
 			logAct = "watchport_forbidden_403"
+		} else if nectere.IsWatchNotFound(callErr) {
+			status = OutboxNotFound404
+			logAct = "watchport_not_found_404"
 		} else if nectere.IsWatchConflict(callErr) {
 			status = OutboxConflict409
 			logAct = "watchport_conflict_409"

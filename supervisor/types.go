@@ -66,6 +66,7 @@ const (
 	OutboxDispatched  OutboxStatus = "dispatched"
 	OutboxDeadLetter  OutboxStatus = "dead_letter"
 	OutboxRejected403 OutboxStatus = "rejected_403"
+	OutboxNotFound404 OutboxStatus = "not_found_404"
 	OutboxConflict409 OutboxStatus = "conflict_409"
 )
 
