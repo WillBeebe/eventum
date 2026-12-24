@@ -235,6 +235,11 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 
 		for _, ob := range obSnap.Obligations {
 			res.ObligationsChecked++
+			watcherKind := classifyObligationWatcher(ob)
+			if watcherKind == WatcherBridgeWatch {
+				// Bridge health is aggregated from obSnap.Bridge and reconciled once via reconcileBridgeWatch.
+				continue
+			}
 			if !isTerminalWatchState(ob.State) {
 				openObsCount++
 				if ob.Transport == "remote_comlink" || ob.Orphaned {
@@ -263,7 +268,7 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 
 			swVerified := sw
 			swVerified.ParentSwarmID = verifiedParentSwarm(sw.SwarmID, sw.ParentSwarmID, swSnap.LineageEdges)
-			switch classifyObligationWatcher(ob) {
+			switch watcherKind {
 			case WatcherReviewWatch:
 				r.reconcileReviewObligation(ctx, tickNum, swVerified, obSnap, ob, obsTrack, shadow, paused, now, &res)
 			case WatcherAccordWatch:

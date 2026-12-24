@@ -111,3 +111,68 @@ func TestReconciler_ShadowDedupAbsentSwarmAndPollFailureDedup(t *testing.T) {
 		t.Fatalf("expected new failure logged after recovery, got %d", len(ctrlDecs2))
 	}
 }
+
+func TestReconciler_BridgeObligationNotRoutedToDispatchWatch(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t0 := time.Date(2030, 5, 1, 12, 0, 0, 0, time.UTC)
+	clk := testkit.NewFakeClock(t0)
+
+	port := nectere.NewMemoryWatchPort(nectere.MemoryWatchPortConfig{Clock: clk})
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-paused", Status: "active", Paused: true})
+	port.SetBridgeStatus(nectere.WatchBridgeStatus{Configured: true, State: "connected"})
+	port.UpsertObligation("swm-paused", nectere.WatchObligation{
+		ObligationID:    testObDispatch,
+		Class:           "bridge",
+		Generation:      1,
+		Epoch:           1,
+		State:           "connected",
+		Transport:       "comlink",
+		EligibleWorkers: 0,
+	})
+
+	st, err := OpenStore(ctx, filepath.Join(tmp, "bridge.db"), StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := DefaultConfig()
+	cfg.WatchPort = port
+	cfg.Clock = clk
+	cfg.ShadowMode = false
+	rec, err := NewReconciler(st, cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	clk.Advance(10 * time.Minute)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if calls := port.ProbeCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 probe calls for bridge obligation, got %+v", calls)
+	}
+	if calls := port.EscalateCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 escalate calls for bridge obligation, got %+v", calls)
+	}
+	decs, err := st.ListDecisions(ctx, "swm-paused", 0, false)
+	if err != nil {
+		t.Fatalf("ListDecisions: %v", err)
+	}
+	if len(decs) != 0 {
+		t.Fatalf("expected 0 dispatchwatch decisions for connected bridge obligation, got %+v", decs)
+	}
+	if got := classifyObligationWatcher(nectere.WatchObligation{Class: "bridge", State: "connected"}); got != WatcherBridgeWatch {
+		t.Fatalf("classifyObligationWatcher(bridge) = %q, want %q", got, WatcherBridgeWatch)
+	}
+	if got := countReadyUnleased([]nectere.WatchObligation{{Class: "bridge", State: "waiting"}}); got != 0 {
+		t.Fatalf("countReadyUnleased(bridge) = %d, want 0", got)
+	}
+	if got := countActiveLeases([]nectere.WatchObligation{{Class: "bridge", State: "active"}}); got != 0 {
+		t.Fatalf("countActiveLeases(bridge) = %d, want 0", got)
+	}
+}

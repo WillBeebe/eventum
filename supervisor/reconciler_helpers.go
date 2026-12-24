@@ -99,6 +99,9 @@ func buildReviewEventFromWatch(swarmID string, snap nectere.WatchObligationsSnap
 
 func classifyObligationWatcher(ob nectere.WatchObligation) WatcherKind {
 	cls := strings.ToLower(ob.Class)
+	if cls == "bridge" || strings.Contains(cls, "bridge") {
+		return WatcherBridgeWatch
+	}
 	if cls == "witness_review" || cls == "review" || cls == "review_slot" || strings.Contains(cls, "review") {
 		return WatcherReviewWatch
 	}
@@ -167,6 +170,9 @@ func isUnleasedWatchState(state string) bool {
 func countReadyUnleased(obs []nectere.WatchObligation) int {
 	n := 0
 	for _, ob := range obs {
+		if classifyObligationWatcher(ob) == WatcherBridgeWatch {
+			continue
+		}
 		if isUnleasedWatchState(ob.State) {
 			n++
 		}
@@ -177,6 +183,9 @@ func countReadyUnleased(obs []nectere.WatchObligation) int {
 func countActiveLeases(obs []nectere.WatchObligation) int {
 	n := 0
 	for _, ob := range obs {
+		if classifyObligationWatcher(ob) == WatcherBridgeWatch {
+			continue
+		}
 		if strings.EqualFold(ob.State, "running") || strings.EqualFold(ob.State, "active") || strings.EqualFold(ob.State, "leased") {
 			n++
 		}
