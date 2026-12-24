@@ -104,7 +104,9 @@ func ReduceWithPolicy(state State, input Input, policy Policy) Decision {
 
 	threshold := thresholdForReason(reason, pol)
 	if !thresholdSatisfied(reason, input.Now.Sub(condSince), threshold) {
-		next.Phase = PhaseObserving
+		if next.Phase != PhaseProbing && next.Phase != PhaseEscalated {
+			next.Phase = PhaseObserving
+		}
 		nextWake := condSince.Add(threshold)
 		if requiresStrictGreater(reason) {
 			nextWake = nextWake.Add(time.Nanosecond)

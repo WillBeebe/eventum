@@ -86,6 +86,16 @@ const (
 	ReconnectFailed    ReconnectOutcome = "failed"
 )
 
+// IsValid reports whether o is a recognized ReconnectOutcome.
+func (o ReconnectOutcome) IsValid() bool {
+	switch o {
+	case ReconnectNone, ReconnectSucceeded, ReconnectFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // ChildStallAdvisory is the strictly typed payload emitted to a verified
 // parent_swarm_id when a depth>=1 child stalls. Zero free-text, zero URLs.
 type ChildStallAdvisory struct {

@@ -118,7 +118,11 @@ func fariOracleReduceStep(curPhase Phase, probeCount, attemptCount int, escalate
 		return fariStepDecision{action: ActionNoOp, nextPhase: PhaseHealthy, reason: ReasonNone, nextProbeCount: probeCount, nextAttemptCount: attemptCount}
 	}
 	if !fariOracleThresholdSatisfied(reason, elapsedSecs) {
-		return fariStepDecision{action: ActionNoOp, nextPhase: PhaseObserving, reason: reason, nextProbeCount: probeCount, nextAttemptCount: attemptCount}
+		np := PhaseObserving
+		if curPhase == PhaseProbing || curPhase == PhaseEscalated {
+			np = curPhase
+		}
+		return fariStepDecision{action: ActionNoOp, nextPhase: np, reason: reason, nextProbeCount: probeCount, nextAttemptCount: attemptCount}
 	}
 	if !backoffReady {
 		return fariStepDecision{action: ActionNoOp, nextPhase: curPhase, reason: reason, nextProbeCount: probeCount, nextAttemptCount: attemptCount}

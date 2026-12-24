@@ -491,3 +491,36 @@ func TestReduceZeroAllocOnNoOp(t *testing.T) {
 		t.Fatalf("noop Reduce allocated %.2f times, want 0", allocs)
 	}
 }
+
+func TestReduce_RetainsProbingEscalatedPhaseOnUnelapsedFaultSwitch(t *testing.T) {
+	t0 := time.Unix(1000, 0).UTC()
+	for _, startPhase := range []Phase{PhaseProbing, PhaseEscalated} {
+		st := State{
+			SwarmID:      "s1",
+			ObligationID: "o1",
+			Phase:        startPhase,
+			ActiveReason: ReasonDispatchPaused,
+			Generation:   1,
+			Epoch:        1,
+			ProbeCount:   1,
+			AttemptCount: 1,
+		}
+		dec := Reduce(st, Input{
+			SwarmID:             "s1",
+			ObligationID:        "o1",
+			Generation:          1,
+			Epoch:               1,
+			Now:                 t0,
+			ReadyFrontierCount:  1,
+			TagMismatch:         true,
+			EligibleWorkers:     0,
+			ConditionObservedAt: t0,
+		})
+		if dec.NextState.Phase != startPhase {
+			t.Fatalf("start=%s: got phase=%s, want %s", startPhase, dec.NextState.Phase, startPhase)
+		}
+		if !CanTransitionPhase(startPhase, dec.NextState.Phase) {
+			t.Fatalf("illegal transition %s -> %s", startPhase, dec.NextState.Phase)
+		}
+	}
+}

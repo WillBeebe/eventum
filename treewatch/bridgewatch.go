@@ -104,6 +104,14 @@ func ReduceBridgeWatch(state BridgeWatchState, in BridgeWatchInput) (BridgeWatch
 		if !obs.State.IsValid() {
 			return BridgeWatchResult{}, fmt.Errorf("%w: %q", ErrInvalidState, obs.State)
 		}
+		if obs.ReconnectResult != ReconnectNone {
+			if ContainsURL(string(obs.ReconnectResult)) {
+				return BridgeWatchResult{}, fmt.Errorf("%w: reconnect_result", ErrURLRejected)
+			}
+			if !obs.ReconnectResult.IsValid() {
+				return BridgeWatchResult{}, fmt.Errorf("%w: reconnect_result %q", ErrInvalidState, obs.ReconnectResult)
+			}
+		}
 	}
 
 	next := state.Clone()
@@ -126,15 +134,17 @@ func ReduceBridgeWatch(state BridgeWatchState, in BridgeWatchInput) (BridgeWatch
 		if obs.ReconnectResult != ReconnectNone {
 			keyMatches := obs.ReconnectEffectKey == "" || obs.ReconnectEffectKey == tr.InFlightEffectKey
 			if keyMatches && tr.InFlightEffectKey != "" {
-				tr.InFlightEffectKey = ""
-				tr.InFlightAttempt = 0
 				switch obs.ReconnectResult {
 				case ReconnectSucceeded:
+					tr.InFlightEffectKey = ""
+					tr.InFlightAttempt = 0
 					tr.FailedAttempts = 0
 					tr.NextRetryAtUnixSec = 0
 					tr.Escalated = false
 					tr.Epoch++
 				case ReconnectFailed:
+					tr.InFlightEffectKey = ""
+					tr.InFlightAttempt = 0
 					tr.FailedAttempts++
 					backoff := BridgeBackoffSec(tr.FailedAttempts)
 					tr.NextRetryAtUnixSec = now + backoff
@@ -179,7 +189,29 @@ func ReduceBridgeWatch(state BridgeWatchState, in BridgeWatchInput) (BridgeWatch
 			continue
 		}
 
-		// 4. Enforce backoff schedule (30s -> 120s -> 300s).
+		// 4. Match treewatch.fari eval_bridge_watch: if already at/above max failed
+		// attempts without escalation (e.g. rehydrated tracker), escalate once instead
+		// of waiting on backoff or emitting attempt=4.
+		if tr.FailedAttempts >= BridgeMaxFailedAttempts && !tr.Escalated {
+			tr.Escalated = true
+			backoff := BridgeBackoffSec(tr.FailedAttempts)
+			effKey := BridgeEscalateEffectKey(obs.BridgeID, tr.Epoch, tr.FailedAttempts)
+			next.Bridges[obs.BridgeID] = tr
+			effects = append(effects, Effect{
+				EffectKey: effKey,
+				Kind:      EffectBridgeEscalate,
+				BridgeEscalate: &BridgeEscalateEffect{
+					BridgeID:       obs.BridgeID,
+					Epoch:          tr.Epoch,
+					FailedAttempts: tr.FailedAttempts,
+					BackoffSeconds: backoff,
+					ReasonCode:     ReasonBridgeReconnectExhausted,
+				},
+			})
+			continue
+		}
+
+		// 5. Enforce backoff schedule (30s -> 120s -> 300s).
 		if tr.NextRetryAtUnixSec > 0 && now < tr.NextRetryAtUnixSec {
 			next.Bridges[obs.BridgeID] = tr
 			continue

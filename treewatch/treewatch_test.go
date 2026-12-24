@@ -599,3 +599,40 @@ func TestSupervisorReducePureDeterminismAndRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestBridgeWatch_RejectsURLAndInvalidReconnectResult(t *testing.T) {
+	st := BridgeWatchState{
+		Bridges: map[string]BridgeTrackState{
+			"br-1": {BridgeID: "br-1", Epoch: 1, InFlightEffectKey: "eff-1", InFlightAttempt: 1},
+		},
+	}
+	if _, err := ReduceBridgeWatch(st, BridgeWatchInput{
+		NowUnixSec: 100,
+		Observations: []BridgeObservation{{
+			BridgeID: "br-1", State: BridgeStateUnavailable, ReconnectResult: ReconnectOutcome("https://evil.example"),
+		}},
+	}); err == nil || !errors.Is(err, ErrURLRejected) {
+		t.Fatalf("expected ErrURLRejected, got %v", err)
+	}
+	if _, err := ReduceBridgeWatch(st, BridgeWatchInput{
+		NowUnixSec: 100,
+		Observations: []BridgeObservation{{
+			BridgeID: "br-1", State: BridgeStateUnavailable, ReconnectResult: ReconnectOutcome("timeout"),
+		}},
+	}); err == nil || !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("expected ErrInvalidState, got %v", err)
+	}
+	// FailedAttempts==3 rehydrated tracker escalates once even before backoff elapses.
+	st3 := BridgeWatchState{
+		Bridges: map[string]BridgeTrackState{
+			"br-1": {BridgeID: "br-1", Epoch: 1, FailedAttempts: 3, NextRetryAtUnixSec: 9999},
+		},
+	}
+	res, err := ReduceBridgeWatch(st3, BridgeWatchInput{
+		NowUnixSec:   100,
+		Observations: []BridgeObservation{{BridgeID: "br-1", State: BridgeStateUnavailable}},
+	})
+	if err != nil || len(res.Effects) != 1 || res.Effects[0].Kind != EffectBridgeEscalate || !res.State.Bridges["br-1"].Escalated {
+		t.Fatalf("expected single bridge_escalate, got res=%+v err=%v", res, err)
+	}
+}

@@ -245,7 +245,7 @@ func TestFariBridgeWatchParity(t *testing.T) {
 	for _, bs := range states {
 		for _, peers := range []int{0, 1} {
 			for _, remote := range []int{0, 1} {
-				for _, failed := range []int{0, 1, 2} {
+				for _, failed := range []int{0, 1, 2, 3} {
 					initSt := BridgeWatchState{
 						Bridges: map[string]BridgeTrackState{
 							"br-1": {
@@ -276,6 +276,14 @@ func TestFariBridgeWatchParity(t *testing.T) {
 						r := res.Effects[0].BridgeReconnect
 						if r.ReasonCode != fariReason || r.Attempt != fariAttempt || r.BackoffSeconds != fariBackoff {
 							t.Fatalf("reconnect fields mismatch: go=%+v fari=(%q,%d,%d)", r, fariReason, fariAttempt, fariBackoff)
+						}
+					} else if fariAct == "bridge_escalate" {
+						if len(res.Effects) != 1 || res.Effects[0].Kind != EffectBridgeEscalate {
+							t.Fatalf("parity mismatch (bs=%s peers=%d remote=%d failed=%d): fari=bridge_escalate go=%+v",
+								bs, peers, remote, failed, res.Effects)
+						}
+						if res.Effects[0].BridgeEscalate.ReasonCode != fariReason || !res.State.Bridges["br-1"].Escalated {
+							t.Fatalf("escalate fields mismatch: go=%+v state=%+v", res.Effects[0].BridgeEscalate, res.State.Bridges["br-1"])
 						}
 					} else if len(res.Effects) != 0 {
 						t.Fatalf("parity mismatch: fari=%q go_effects=%+v", fariAct, res.Effects)

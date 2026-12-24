@@ -159,7 +159,7 @@ export decision reduce_step(
             if !threshold_satisfied(reason, elapsed_secs) then
                 StepDecision {
                     action: "noop",
-                    next_phase: "observing",
+                    next_phase: if str_eq(cur_phase, "probing") || str_eq(cur_phase, "escalated") then cur_phase else "observing" end,
                     reason: reason,
                     next_probe_count: probe_count,
                     next_attempt_count: attempt_count,
