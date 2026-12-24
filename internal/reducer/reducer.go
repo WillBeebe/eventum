@@ -1317,7 +1317,11 @@ func (r WorkflowReducer) buildEffectCommand(state contract.WorkflowState, st con
 }
 
 func (r WorkflowReducer) checkWorkflowSettled(next *contract.WorkflowState, def contract.WorkflowSpec, stepMap map[string]contract.StepSpec, stepIDs []string, now time.Time, art *decisionArtifacts) error {
-	if reason, blocked := requiredStepBlockedByPredecessor(next.Members, stepMap, stepIDs); blocked {
+	reason, blocked, err := requiredStepBlockedByPredecessor(next.Members, stepMap, stepIDs)
+	if err != nil {
+		return err
+	}
+	if blocked {
 		return r.failWorkflow(next, def, reason, now, art)
 	}
 	for _, sid := range stepIDs {

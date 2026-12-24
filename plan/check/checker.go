@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	rmpfari "github.com/WillBeebe/eventum/internal/fari5wave4/rmp"
 	"github.com/WillBeebe/eventum/plan/check/policy"
 )
 
@@ -209,77 +209,50 @@ func validateUniqueValue(dec *json.Decoder) error {
 }
 
 func indexIDs(ids []string) (map[string]int, error) {
+	res, err := rmpfari.TryIndexUniqueIds(ids)
+	if err != nil {
+		return nil, err
+	}
+	if !res.Ok {
+		return nil, errors.New(res.Message)
+	}
 	idx := make(map[string]int, len(ids))
 	for i, id := range ids {
-		if id == "" {
-			return nil, errors.New("empty ID")
-		}
-		if _, exists := idx[id]; exists {
-			return nil, fmt.Errorf("duplicate ID %s", id)
-		}
 		idx[id] = i
 	}
 	return idx, nil
 }
 
 func closure(order []string, depsByID map[string][]string) (map[string]map[string]bool, error) {
-	parents := make(map[string]map[string]bool, len(order))
-	visiting := make(map[string]bool, len(order))
-
-	var visit func(id string) (map[string]bool, error)
-	visit = func(id string) (map[string]bool, error) {
-		if p, ok := parents[id]; ok {
-			return p, nil
-		}
-		if visiting[id] {
-			return nil, fmt.Errorf("cycle or unknown dependency: %s", id)
-		}
-		deps, ok := depsByID[id]
-		if !ok {
-			return nil, fmt.Errorf("cycle or unknown dependency: %s", id)
-		}
-		visiting[id] = true
-		seen := make(map[string]bool)
-		for _, dep := range deps {
-			if _, exists := depsByID[dep]; !exists || visiting[dep] {
-				return nil, fmt.Errorf("cycle or unknown dependency: %s", id)
-			}
-			seen[dep] = true
-			sub, err := visit(dep)
-			if err != nil {
-				return nil, err
-			}
-			for ancestor := range sub {
-				seen[ancestor] = true
-			}
-		}
-		delete(visiting, id)
-		parents[id] = seen
-		return seen, nil
-	}
-
+	var eFrom, eTo []string
 	for _, id := range order {
-		if _, err := visit(id); err != nil {
-			return nil, err
+		for _, dep := range depsByID[id] {
+			eFrom, eTo = append(eFrom, id), append(eTo, dep)
 		}
+	}
+	res, err := rmpfari.TryCheckDagClosure(order, eFrom, eTo)
+	if err != nil {
+		return nil, err
+	}
+	if !res.Ok {
+		return nil, fmt.Errorf("cycle or unknown dependency: %s", res.BadId)
+	}
+	n := len(order)
+	parents := make(map[string]map[string]bool, n)
+	for i, id := range order {
+		seen := make(map[string]bool)
+		for j, anc := range order {
+			if res.Ancestors[i*n+j] {
+				seen[anc] = true
+			}
+		}
+		parents[id] = seen
 	}
 	return parents, nil
 }
 
-func pathOverlap(a, b string) bool {
-	pa := splitNormPath(a)
-	pb := splitNormPath(b)
-	n := min(len(pa), len(pb))
-	return slices.Equal(pa[:n], pb[:n])
-}
-
-func splitNormPath(p string) []string {
-	cleaned := path.Clean(strings.ReplaceAll(p, "\\", "/"))
-	trimmed := strings.Trim(cleaned, "/")
-	if trimmed == "" || trimmed == "." {
-		return nil
-	}
-	return strings.Split(trimmed, "/")
+func pathOverlap(a, b string) (bool, error) {
+	return rmpfari.TryPathOverlap(a, b)
 }
 
 func setsEqual(a, b map[string]bool) bool {
@@ -380,19 +353,8 @@ func checkWork(root string, out io.Writer) error {
 			return err
 		}
 		v, err := policy.EvalTaskEntry(taskIn)
-		if err != nil {
+		if err := checkerVerdictErr(v, err, row.ID, row.Spec); err != nil {
 			return err
-		}
-		switch v {
-		case policy.ValidationVerdictVerdictMissingSpec:
-			return fmt.Errorf("missing spec file for %s: %s", row.ID, row.Spec)
-		case policy.ValidationVerdictVerdictEmptyOwns:
-			return fmt.Errorf("task %s has empty owns", row.ID)
-		case policy.ValidationVerdictVerdictEmptyDone:
-			return fmt.Errorf("task %s has empty done criteria", row.ID)
-		case policy.ValidationVerdictVerdictPass:
-		default:
-			return fmt.Errorf("unexpected task verdict for %s: %d", row.ID, v)
 		}
 	}
 
@@ -404,7 +366,11 @@ func checkWork(root string, out io.Writer) error {
 			overlap := false
 			for _, oa := range a.Owns {
 				for _, ob := range b.Owns {
-					if pathOverlap(oa, ob) {
+					ov, err := pathOverlap(oa, ob)
+					if err != nil {
+						return err
+					}
+					if ov {
 						overlap = true
 						break
 					}
@@ -430,37 +396,21 @@ func checkWork(root string, out io.Writer) error {
 	fmt.Fprintf(out, "%d local tickets + %d preview; %d checks; dependency and ownership checks passed\n",
 		len(core), len(doc.Tasks)-len(core), len(docChecks))
 
-	pending := make([]string, 0, len(core))
+	coreIDs := make([]string, 0, len(core))
+	var wFrom, wTo []string
 	for id := range core {
-		pending = append(pending, id)
+		coreIDs = append(coreIDs, id)
+		for _, need := range byID[id].Needs {
+			wFrom, wTo = append(wFrom, id), append(wTo, need)
+		}
 	}
-	sort.Strings(pending)
-	emitted := make(map[string]bool, len(core))
-	for len(pending) > 0 {
-		var wave []string
-		var nextPending []string
-		for _, id := range pending {
-			ready := true
-			for _, need := range byID[id].Needs {
-				if !emitted[need] {
-					ready = false
-					break
-				}
-			}
-			if ready {
-				wave = append(wave, id)
-			} else {
-				nextPending = append(nextPending, id)
-			}
-		}
-		if len(wave) == 0 {
-			return errors.New("unable to schedule remaining core tasks")
-		}
-		fmt.Fprintf(out, "Ready wave: %s\n", strings.Join(wave, " "))
-		for _, id := range wave {
-			emitted[id] = true
-		}
-		pending = nextPending
+	waves, err := rmpfari.TryComputeReadyWaves(coreIDs, wFrom, wTo)
+	if err != nil || !waves.Ok {
+		return errors.New("unable to schedule remaining core tasks")
+	}
+	for i, st := range waves.WaveStarts {
+		ln := waves.WaveLens[i]
+		fmt.Fprintf(out, "Ready wave: %s\n", strings.Join(waves.WaveItems[st:st+ln], " "))
 	}
 	return nil
 }
@@ -556,19 +506,14 @@ func checkExamples(root string, out io.Writer) error {
 				return err
 			}
 			sv, err := policy.EvalWorkflowStep(stepIn)
-			if err != nil {
-				return err
+			a := st.Target
+			if sv == policy.ValidationVerdictVerdictUnknownGuardGraph && st.RequiresFresh != nil {
+				a = st.RequiresFresh.Graph
+			} else if sv == policy.ValidationVerdictVerdictUnknownGuardClaim {
+				a = st.ID
 			}
-			switch sv {
-			case policy.ValidationVerdictVerdictUnknownTarget:
-				return fmt.Errorf("unknown target %s in workflow %s", st.Target, wf.ID)
-			case policy.ValidationVerdictVerdictUnknownGuardGraph:
-				return fmt.Errorf("unknown guard graph %s in workflow %s", st.RequiresFresh.Graph, wf.ID)
-			case policy.ValidationVerdictVerdictUnknownGuardClaim:
-				return fmt.Errorf("unknown guard claim in workflow %s step %s", wf.ID, st.ID)
-			case policy.ValidationVerdictVerdictPass:
-			default:
-				return fmt.Errorf("unexpected workflow step verdict: %d", sv)
+			if err := checkerVerdictErr(sv, err, a, wf.ID); err != nil {
+				return err
 			}
 		}
 	}
@@ -586,21 +531,12 @@ func checkExamples(root string, out io.Writer) error {
 		}
 		seenMaint[k] = true
 		mv, err := policy.EvalMaintenanceEntry(maintIn)
-		if err != nil {
-			return err
+		a := m.Graph
+		if mv == policy.ValidationVerdictVerdictUnknownMaintenanceTarget {
+			a = m.Target
 		}
-		switch mv {
-		case policy.ValidationVerdictVerdictDuplicateMaintenance:
-			return fmt.Errorf("duplicate maintenance row (%s, %s)", m.Graph, m.Claim)
-		case policy.ValidationVerdictVerdictUnknownMaintenanceGraph:
-			return fmt.Errorf("unknown maintenance graph %s", m.Graph)
-		case policy.ValidationVerdictVerdictUnknownMaintenanceClaim:
-			return fmt.Errorf("unknown maintenance claim %s", m.Claim)
-		case policy.ValidationVerdictVerdictUnknownMaintenanceTarget:
-			return fmt.Errorf("unknown maintenance target %s", m.Target)
-		case policy.ValidationVerdictVerdictPass:
-		default:
-			return fmt.Errorf("unexpected maintenance verdict: %d", mv)
+		if err := checkerVerdictErr(mv, err, a, m.Claim); err != nil {
+			return err
 		}
 	}
 
@@ -651,23 +587,12 @@ func checkExamples(root string, out io.Writer) error {
 				return err
 			}
 			sv, err := policy.EvalScenarioStep(stepIn)
-			if err != nil {
-				return err
+			b := st.Claim
+			if sv == policy.ValidationVerdictVerdictUnknownStepHandle {
+				b = st.Run
 			}
-			switch sv {
-			case policy.ValidationVerdictVerdictUnknownStepClaim:
-				return fmt.Errorf("case %s step %d: unknown claim %s", c.ID, j, st.Claim)
-			case policy.ValidationVerdictVerdictUnknownStepHandle:
-				return fmt.Errorf("case %s step %d: unknown handle %s", c.ID, j, st.Run)
-			case policy.ValidationVerdictVerdictUnknownExpectClaim:
-				return fmt.Errorf("case %s step %d: unknown claim in expect", c.ID, j)
-			case policy.ValidationVerdictVerdictUnsortedStarts:
-				return fmt.Errorf("case %s step %d: starts not sorted", c.ID, j)
-			case policy.ValidationVerdictVerdictUnknownStartTarget:
-				return fmt.Errorf("case %s step %d: unknown target in starts", c.ID, j)
-			case policy.ValidationVerdictVerdictPass:
-			default:
-				return fmt.Errorf("unexpected scenario step verdict: %d", sv)
+			if err := checkerVerdictErr(sv, err, fmt.Sprintf("case %s step %d", c.ID, j), b); err != nil {
+				return err
 			}
 
 			for _, t := range st.Expect.Starts {
@@ -722,4 +647,40 @@ func checkLinks(root string, out io.Writer) error {
 
 	fmt.Fprintln(out, "Local documentation links checked")
 	return nil
+}
+
+var verdictCodeMap = map[policy.ValidationVerdict]string{
+	policy.ValidationVerdictVerdictMissingSpec:             "missing_spec",
+	policy.ValidationVerdictVerdictEmptyOwns:               "empty_owns",
+	policy.ValidationVerdictVerdictEmptyDone:               "empty_done",
+	policy.ValidationVerdictVerdictUnknownTarget:           "unknown_target",
+	policy.ValidationVerdictVerdictUnknownGuardGraph:       "unknown_guard_graph",
+	policy.ValidationVerdictVerdictUnknownGuardClaim:       "unknown_guard_claim",
+	policy.ValidationVerdictVerdictDuplicateMaintenance:    "dup_maint",
+	policy.ValidationVerdictVerdictUnknownMaintenanceGraph: "unknown_maint_graph",
+	policy.ValidationVerdictVerdictUnknownMaintenanceClaim: "unknown_maint_claim",
+	policy.ValidationVerdictVerdictUnknownMaintenanceTarget:"unknown_maint_target",
+	policy.ValidationVerdictVerdictUnknownStepClaim:        "unknown_step_claim",
+	policy.ValidationVerdictVerdictUnknownStepHandle:       "unknown_step_handle",
+	policy.ValidationVerdictVerdictUnknownExpectClaim:      "unknown_expect_claim",
+	policy.ValidationVerdictVerdictUnsortedStarts:          "unsorted_starts",
+	policy.ValidationVerdictVerdictUnknownStartTarget:     "unknown_start_target",
+}
+
+func checkerVerdictErr(v policy.ValidationVerdict, err error, a, b string) error {
+	if err != nil {
+		return err
+	}
+	if v == policy.ValidationVerdictVerdictPass {
+		return nil
+	}
+	code := verdictCodeMap[v]
+	if code == "" {
+		return fmt.Errorf("unexpected verdict: %d", v)
+	}
+	msg, ferr := rmpfari.TryPlanCheckerVerdictMsg(code, a, b)
+	if ferr != nil || msg == "" {
+		return fmt.Errorf("checker verdict %s (%s, %s)", code, a, b)
+	}
+	return errors.New(msg)
 }

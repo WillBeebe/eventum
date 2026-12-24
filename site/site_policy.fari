@@ -1,0 +1,77 @@
+fari 5
+export application eventum_site_policy
+
+profile
+    name "eventum_site_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    allow_float64 false
+end
+
+export pure fn review_state_label(state: Utf8<0, 32>) -> Utf8<0, 64>
+    match state
+        "noop_unwitnessed" -> "hasn’t opened yet"
+        "probe_scheduled"  -> "waiting for the reviewer"
+        "noop_terminal"    -> "finished"
+        "safety_hold"      -> "on hold, because someone objected"
+        "repair_pending"   -> "reviewer missing, repair written down"
+        _                  -> str_concat(state, "")
+    end
+end
+
+export pure fn apply_review_event(state: Utf8<0, 32>, ev_kind: Utf8<0, 32>) -> Utf8<0, 32>
+    if ev_kind == "slot_opened" then
+        if state == "noop_unwitnessed" then "probe_scheduled" else state end
+    else
+        if ev_kind == "verdict_dissent" then
+            "safety_hold"
+        else
+            if ev_kind == "attempt_lost" then
+                if state != "safety_hold" && state != "noop_terminal" then "repair_pending" else state end
+            else
+                if state != "safety_hold" then "noop_terminal" else state end
+            end
+        end
+    end
+end
+
+export pure fn full_picture_state(opened: Bool, approved: Bool, dissented: Bool, lost: Bool, settled: Bool) -> Utf8<0, 32>
+    if dissented then
+        "safety_hold"
+    else
+        if settled || approved then
+            "noop_terminal"
+        else
+            if lost then
+                "repair_pending"
+            else
+                if opened then "probe_scheduled" else "noop_unwitnessed" end
+            end
+        end
+    end
+end
+
+export pure fn eventum_site_boundaries_ok() -> Bool
+    let s0: Utf8<0, 32> = apply_review_event("noop_unwitnessed", "slot_opened")
+    let s1: Utf8<0, 32> = apply_review_event(s0, "verdict_dissent")
+    let s2: Utf8<0, 32> = apply_review_event(s1, "verdict_approve")
+    let f0: Utf8<0, 32> = full_picture_state(true, true, true, false, false)
+    let f1: Utf8<0, 32> = full_picture_state(true, false, false, true, false)
+    let l_utf8: Utf8<0, 64> = review_state_label("café")
+    let cap32: Utf8<0, 32> = "0123456789abcdef0123456789abcdef"
+    let l_cap: Utf8<0, 64> = review_state_label(cap32)
+    s0 == "probe_scheduled" && s1 == "safety_hold" && s2 == "safety_hold" && f0 == "safety_hold" && f1 == "repair_pending" && l_utf8 == "café" && l_cap == "0123456789abcdef0123456789abcdef"
+end
+
+export pure fn safety_hold_sticky(ev_idx: Int64) -> Bool
+    let ev: Utf8<0, 32> = match ev_idx
+        0i64 -> "slot_opened"
+        1i64 -> "verdict_dissent"
+        2i64 -> "attempt_lost"
+        3i64 -> "verdict_approve"
+        _    -> "settled"
+    end
+    let after_hold: Utf8<0, 32> = apply_review_event("safety_hold", ev)
+    let fp_hold: Utf8<0, 32> = full_picture_state(true, (ev_idx % 2i64) == 0i64, true, (ev_idx % 3i64) == 0i64, ev_idx >= 3i64)
+    after_hold == "safety_hold" && fp_hold == "safety_hold"
+end

@@ -677,12 +677,22 @@ func TestEvaluateGuard_FailClosedMissingCorruptRollbackUnsupportedAuthz_C12(t *t
 		}
 	})
 
-	t.Run("unsupported_revocation_on_live_vestigium_v1", func(t *testing.T) {
+	t.Run("unsupported_revocation_capability", func(t *testing.T) {
 		_, ref := writeRealVestigiumGraph(t, tBase)
-		obs := observe.New(observe.Config{})
-		// Live vestigium/v1 has Revocation=false; RequireRevocation=true MUST fail closed!
+		noRevObs := staticObserverFunc(func(_ context.Context, g contract.GraphRef, at time.Time) (contract.Snapshot, error) {
+			return contract.Snapshot{
+				Graph:      g,
+				ObservedAt: at,
+				Capabilities: contract.ClaimCapabilities{
+					Adapter:            "synth-no-rev",
+					ReadOnlyPlan:       true,
+					Revocation:         false,
+					UnavailableReasons: map[string]string{"revocation": "disabled in test"},
+				},
+			}, nil
+		})
 		res := newResolver(t, ref, true, nil)
-		ev, _ := guards.New(guards.Config{Observer: obs, Graphs: res, Clock: clk})
+		ev, _ := guards.New(guards.Config{Observer: noRevObs, Graphs: res, Clock: clk})
 		eval, err := ev.EvaluateGuard(ctx, contract.GuardRequest{
 			Namespace: "demo",
 			StepID:    "report",
@@ -692,6 +702,41 @@ func TestEvaluateGuard_FailClosedMissingCorruptRollbackUnsupportedAuthz_C12(t *t
 		})
 		if err == nil || !contract.IsReason(err, contract.ReasonCapabilityMissing) || eval.Outcome != contract.GuardQuarantine {
 			t.Fatalf("expected quarantine/ReasonCapabilityMissing, got eval=%+v err=%v", eval, err)
+		}
+	})
+
+	t.Run("live_vestigium_native_revocation", func(t *testing.T) {
+		graphPath, ref := writeRealVestigiumGraph(t, tBase)
+		obs := observe.New(observe.Config{})
+		res := newResolver(t, ref, true, nil)
+		ev, _ := guards.New(guards.Config{Observer: obs, Graphs: res, Clock: clk})
+		evalOK, err := ev.EvaluateGuard(ctx, contract.GuardRequest{
+			Namespace: "demo",
+			StepID:    "report",
+			Stage:     contract.GuardStageEligible,
+			Guard:     contract.GuardSpec{Graph: "release", Claims: []string{"assessment"}, OnStale: contract.GuardBlock},
+			At:        tBase,
+		})
+		if err != nil || !evalOK.Fresh || evalOK.Outcome != contract.GuardAllow {
+			t.Fatalf("expected live vestigium with RequireRevocation=true to allow fresh branch, got eval=%+v err=%v", evalOK, err)
+		}
+
+		tRev := tBase.Add(time.Minute)
+		if err := vestigium.Update(graphPath, func(g *vestigium.Graph) error {
+			_, rerr := g.RevokeClaim("source", "native revocation", "rev-guard-1", tRev)
+			return rerr
+		}); err != nil {
+			t.Fatalf("RevokeClaim(source): %v", err)
+		}
+		evalRev, err := ev.EvaluateGuard(ctx, contract.GuardRequest{
+			Namespace: "demo",
+			StepID:    "report",
+			Stage:     contract.GuardStageEligible,
+			Guard:     contract.GuardSpec{Graph: "release", Claims: []string{"assessment"}, OnStale: contract.GuardBlock},
+			At:        tRev,
+		})
+		if err != nil || evalRev.Outcome != contract.GuardQuarantine || evalRev.Reason != contract.ReasonClaimRevoked {
+			t.Fatalf("expected GuardQuarantine/ReasonClaimRevoked on native revocation, got eval=%+v err=%v", evalRev, err)
 		}
 	})
 

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,20 +249,29 @@ func TestCapabilitiesRegistrationRollbackAndFailClosedNegotiation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
-	if !caps.ReadOnlyPlan || caps.Revocation || caps.ConditionalApply {
+	if !caps.ReadOnlyPlan || !caps.Revocation || caps.ConditionalApply {
 		t.Fatalf("unexpected live observer capabilities: %+v", caps)
 	}
-	if caps.UnavailableReasons["revocation"] == "" {
-		t.Fatal("expected explicit unavailable reason for revocation")
+	if caps.Version != observe.PinnedVestigiumVersion {
+		t.Fatalf("Capabilities().Version = %q, want %q", caps.Version, observe.PinnedVestigiumVersion)
+	}
+	if _, hasRevUnavail := caps.UnavailableReasons["revocation"]; hasRevUnavail {
+		t.Fatalf("expected no unavailable reason for revocation, got %+v", caps.UnavailableReasons)
 	}
 	if runtime.GOOS == "linux" && (!caps.SchedulerLockCompat || !caps.WriterLock) {
 		t.Fatalf("expected Unix lock support on linux: %+v", caps)
 	}
 
-	// Missing safety features disable live activation cleanly.
+	// Native revocation satisfies RequireRevocation=true while missing revocation still fails closed.
 	specRev := contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "rel", RequireRevocation: true}
-	if err := observe.NegotiateActivation(specRev, false, caps); !contract.IsReason(err, contract.ReasonCapabilityMissing) {
-		t.Fatalf("expected ReasonCapabilityMissing when RequireRevocation=true on vestigium/v1, got %v", err)
+	if err := observe.NegotiateActivation(specRev, false, caps); err != nil {
+		t.Fatalf("expected NegotiateActivation with RequireRevocation=true to succeed on %s, got %v", observe.PinnedVestigiumVersion, err)
+	}
+	noRevCaps := caps
+	noRevCaps.Revocation = false
+	noRevCaps.UnavailableReasons = map[string]string{"revocation": "disabled in synthetic capability check"}
+	if err := observe.NegotiateActivation(specRev, false, noRevCaps); !contract.IsReason(err, contract.ReasonCapabilityMissing) {
+		t.Fatalf("expected ReasonCapabilityMissing when Revocation=false, got %v", err)
 	}
 	specMaint := contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "rel"}
 	if err := observe.NegotiateActivation(specMaint, true, caps); !contract.IsReason(err, contract.ReasonCapabilityMissing) {
@@ -476,5 +487,277 @@ func TestOfflinePlanAndRecheckPlanParity(t *testing.T) {
 		if !reflect.DeepEqual(projected, gotOracle) {
 			t.Fatalf("offline parity mismatch vs dag-ctl recheck --plan:\n eventum=%+v\n dag-ctl=%+v", projected, gotOracle)
 		}
+	}
+}
+
+func TestObserveNativeRevocationAndPlanQuarantine(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2030, 2, 1, 10, 0, 0, 0, time.UTC)
+	tRev := t0.Add(5 * time.Minute)
+	dir := t.TempDir()
+	graphPath := filepath.Join(dir, "revoked.json")
+
+	g := vestigium.New()
+	add := func(id string, deps []string, ttl time.Duration) {
+		if _, err := g.Add(vestigium.ClaimInput{
+			ID:             id,
+			Statement:      "claim " + id,
+			EvidenceSHA256: string(contract.FixtureEvidenceDigest(id, 1)),
+			Author:         "ci",
+			Dependencies:   deps,
+			Confidence:     1.0,
+			Expiry:         t0.Add(ttl),
+		}, t0); err != nil {
+			t.Fatalf("g.Add(%s): %v", id, err)
+		}
+	}
+	add("source", nil, time.Hour)
+	add("build", []string{"source"}, 2*time.Hour)
+	add("assessment", []string{"build"}, 3*time.Hour)
+	add("side", nil, 4*time.Hour)
+
+	if _, err := g.RevokeClaim("source", "source key compromised", "rev-2030-01", tRev); err != nil {
+		t.Fatalf("RevokeClaim(source): %v", err)
+	}
+	if err := vestigium.Save(graphPath, g); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	obs := observe.New(observe.Config{})
+	ref := contract.GraphRef{Namespace: "demo", GraphID: "release", Epoch: 1, StorageAlias: "rel", ResolvedPath: graphPath}
+	snap, err := obs.Observe(ctx, ref, tRev)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+	if !snap.Capabilities.Revocation {
+		t.Fatalf("expected Snapshot.Capabilities.Revocation=true, got %+v", snap.Capabilities)
+	}
+	if !snap.Claims["source"].Revoked || snap.Claims["source"].RevokedReason != "source key compromised" {
+		t.Fatalf("unexpected source revocation view: %+v", snap.Claims["source"])
+	}
+	if !snap.Claims["build"].Revoked || !strings.HasPrefix(snap.Claims["build"].RevokedReason, "upstream_revoked:source") {
+		t.Fatalf("expected transitive upstream_revoked on build, got %+v", snap.Claims["build"])
+	}
+	if !snap.Claims["assessment"].Revoked {
+		t.Fatalf("expected transitive revocation on assessment, got %+v", snap.Claims["assessment"])
+	}
+	if snap.Claims["side"].Revoked || snap.Claims["side"].Stale {
+		t.Fatalf("expected unrelated claim side unaffected, got %+v", snap.Claims["side"])
+	}
+	// EarliestExpiry ignores revoked source/build/assessment and selects side (t0+4h).
+	if snap.EarliestExpiry == nil || !snap.EarliestExpiry.Equal(t0.Add(4*time.Hour)) {
+		t.Fatalf("EarliestExpiry = %v, want %v (side)", snap.EarliestExpiry, t0.Add(4*time.Hour))
+	}
+	srcClaim, _ := g.Get("source")
+	if pin := observe.ClaimPinEntryFromVestigium(srcClaim); !pin.Revoked {
+		t.Fatalf("expected ClaimPinEntryFromVestigium.Revoked=true for revoked source, got %+v", pin)
+	}
+
+	bindings := map[string]contract.MaintenanceSpec{
+		"source":     {Graph: "release", Claim: "source", Target: "check-source", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+		"build":      {Graph: "release", Claim: "build", Target: "check-build", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+		"assessment": {Graph: "release", Claim: "assessment", Target: "check-assess", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+	}
+	plan, err := observe.PlanOffline(snap, bindings)
+	if err != nil {
+		t.Fatalf("PlanOffline: %v", err)
+	}
+	if plan.EstimatedStarts != 0 || len(plan.ReadyFrontier) != 0 {
+		t.Fatalf("revoked branch must not dispatch: starts=%d frontier=%v", plan.EstimatedStarts, plan.ReadyFrontier)
+	}
+	if !slices.Equal(plan.Quarantined, []string{"assessment", "build", "source"}) {
+		t.Fatalf("Quarantined = %v, want [assessment build source]", plan.Quarantined)
+	}
+}
+
+func TestBuildReproPlanAndSelectiveWiring(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2030, 3, 1, 8, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Minute)
+	t2 := t0.Add(30 * time.Minute)
+	dir := t.TempDir()
+	graphPath := filepath.Join(dir, "repro.json")
+
+	g := vestigium.New()
+	add := func(id, kind string, deps []string, exp time.Time) {
+		if _, err := g.Add(vestigium.ClaimInput{
+			ID:             id,
+			Statement:      "claim " + id,
+			EvidenceSHA256: string(contract.FixtureEvidenceDigest(id, 1)),
+			Author:         "builder-a",
+			Dependencies:   deps,
+			Confidence:     1.0,
+			Expiry:         exp,
+			ComponentKind:  kind,
+		}, t0); err != nil {
+			t.Fatalf("g.Add(%s): %v", id, err)
+		}
+	}
+	add("svc-a/toolchain", "toolchain", nil, t0.Add(24*time.Hour))
+	add("svc-a/model", "model", nil, t2) // expires at t2
+	add("svc-a/artifact", "artifact", []string{"svc-a/toolchain", "svc-a/model"}, t0.Add(24*time.Hour))
+	add("svc-a/deploy", "deploy", []string{"svc-a/artifact"}, t0.Add(24*time.Hour))
+	add("svc-b/toolchain", "toolchain", nil, t0.Add(24*time.Hour))
+	add("svc-b/artifact", "artifact", []string{"svc-b/toolchain"}, t0.Add(24*time.Hour))
+
+	// Revise svc-a/toolchain so svc-a/artifact and svc-a/deploy need selective reproduction; svc-b stays fresh.
+	newTC := string(contract.FixtureEvidenceDigest("svc-a/toolchain", 2))
+	if _, err := g.Revise(vestigium.ClaimRevision{ID: "svc-a/toolchain", EvidenceSHA256: &newTC}, t1); err != nil {
+		t.Fatalf("Revise(svc-a/toolchain): %v", err)
+	}
+	if err := vestigium.Save(graphPath, g); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	obs := observe.New(observe.Config{})
+	ref := contract.GraphRef{Namespace: "demo", GraphID: "repro", Epoch: 1, StorageAlias: "repro-local", ResolvedPath: graphPath}
+
+	reproDirect, err := observe.BuildReproPlan(g, t1, vestigium.ReproPlanOptions{})
+	if err != nil {
+		t.Fatalf("observe.BuildReproPlan: %v", err)
+	}
+	reproFile, err := obs.BuildReproPlan(ctx, ref, t1, vestigium.ReproPlanOptions{})
+	if err != nil {
+		t.Fatalf("Observer.BuildReproPlan: %v", err)
+	}
+	if !reflect.DeepEqual(reproDirect, reproFile) {
+		t.Fatalf("BuildReproPlan direct vs file mismatch:\n direct=%+v\n file=%+v", reproDirect, reproFile)
+	}
+	if reproFile.AffectedCount != 2 || len(reproFile.Queue) != 2 ||
+		reproFile.Queue[0].ClaimID != "svc-a/artifact" || reproFile.Queue[1].ClaimID != "svc-a/deploy" {
+		t.Fatalf("unexpected selective repro queue at t1: %+v", reproFile)
+	}
+	if !slices.Contains(reproFile.UnaffectedClaims, "svc-b/artifact") {
+		t.Fatalf("expected svc-b/artifact unaffected, got %v", reproFile.UnaffectedClaims)
+	}
+
+	// ComponentKinds + TargetIDs scoping works cleanly even with slash-separated Speculum IDs.
+	scoped, err := observe.BuildReproPlanFile(ctx, nil, ref, t2, vestigium.ReproPlanOptions{
+		TargetIDs:      []string{"svc-a/deploy"},
+		ComponentKinds: []string{"artifact"},
+	})
+	if err != nil {
+		t.Fatalf("BuildReproPlanFile(scoped): %v", err)
+	}
+	if len(scoped.Queue) != 1 || scoped.Queue[0].ClaimID != "svc-a/artifact" {
+		t.Fatalf("expected scoped artifact queue [svc-a/artifact], got %+v", scoped.Queue)
+	}
+
+	// Also verify ProjectReproPlan wiring over an Eventum-ID graph (and native revocation quarantine).
+	evGraphPath := filepath.Join(dir, "repro-eventum.json")
+	eg := vestigium.New()
+	addEv := func(id, kind string, deps []string, exp time.Time) {
+		if _, err := eg.Add(vestigium.ClaimInput{
+			ID: id, Statement: "claim " + id, EvidenceSHA256: string(contract.FixtureEvidenceDigest(id, 1)),
+			Author: "builder-a", Dependencies: deps, Confidence: 1.0, Expiry: exp, ComponentKind: kind,
+		}, t0); err != nil {
+			t.Fatalf("eg.Add(%s): %v", id, err)
+		}
+	}
+	addEv("svc-a.model", "model", nil, t2)
+	addEv("svc-a.artifact", "artifact", []string{"svc-a.model"}, t0.Add(24*time.Hour))
+	addEv("svc-a.deploy", "deploy", []string{"svc-a.artifact"}, t0.Add(24*time.Hour))
+	addEv("svc-b.artifact", "artifact", nil, t0.Add(24*time.Hour))
+	if err := vestigium.Save(evGraphPath, eg); err != nil {
+		t.Fatalf("Save(evGraphPath): %v", err)
+	}
+	if err := vestigium.Update(evGraphPath, func(ug *vestigium.Graph) error {
+		_, rerr := ug.RevokeClaim("svc-a.model", "model compromised", "rev-m1", t2)
+		return rerr
+	}); err != nil {
+		t.Fatalf("RevokeClaim(svc-a.model): %v", err)
+	}
+	evRef := contract.GraphRef{Namespace: "demo", GraphID: "repro", Epoch: 1, StorageAlias: "repro-ev", ResolvedPath: evGraphPath}
+	snap2, err := obs.Observe(ctx, evRef, t2)
+	if err != nil {
+		t.Fatalf("Observe(t2): %v", err)
+	}
+	repro2, err := obs.BuildReproPlan(ctx, evRef, t2, vestigium.ReproPlanOptions{})
+	if err != nil {
+		t.Fatalf("BuildReproPlan(t2): %v", err)
+	}
+	bindings := map[string]contract.MaintenanceSpec{
+		"svc-a.artifact": {Graph: "repro", Claim: "svc-a.artifact", Target: "rebuild-a", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+		"svc-a.deploy":   {Graph: "repro", Claim: "svc-a.deploy", Target: "deploy-a", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+	}
+	projected, err := observe.ProjectReproPlan(snap2, repro2, bindings)
+	if err != nil {
+		t.Fatalf("ProjectReproPlan: %v", err)
+	}
+	if projected.EstimatedStarts != 0 || !slices.Equal(projected.Quarantined, []string{"svc-a.artifact", "svc-a.deploy", "svc-a.model"}) {
+		t.Fatalf("unexpected ProjectReproPlan quarantined report: %+v", projected)
+	}
+	if slices.Contains(projected.StaleSet, "svc-b.artifact") {
+		t.Fatalf("unaffected svc-b.artifact should not appear in selective StaleSet: %v", projected.StaleSet)
+	}
+
+	// Verify ProjectReproPlan also emits ready frontier and RepairKey for non-revoked stale claims.
+	readyPath := filepath.Join(dir, "repro-ready.json")
+	rg := vestigium.New()
+	if _, err := rg.Add(vestigium.ClaimInput{
+		ID: "svc-a.model", Statement: "model", EvidenceSHA256: string(contract.FixtureEvidenceDigest("svc-a.model", 1)),
+		Author: "builder-a", Confidence: 1.0, Expiry: t2, ComponentKind: "model",
+	}, t0); err != nil {
+		t.Fatalf("rg.Add(model): %v", err)
+	}
+	if _, err := rg.Add(vestigium.ClaimInput{
+		ID: "svc-a.artifact", Statement: "artifact", EvidenceSHA256: string(contract.FixtureEvidenceDigest("svc-a.artifact", 1)),
+		Author: "builder-a", Dependencies: []string{"svc-a.model"}, Confidence: 1.0, Expiry: t0.Add(24 * time.Hour), ComponentKind: "artifact",
+	}, t0); err != nil {
+		t.Fatalf("rg.Add(artifact): %v", err)
+	}
+	if _, err := rg.Add(vestigium.ClaimInput{
+		ID: "svc-b.artifact", Statement: "b", EvidenceSHA256: string(contract.FixtureEvidenceDigest("svc-b.artifact", 1)),
+		Author: "builder-b", Confidence: 1.0, Expiry: t0.Add(24 * time.Hour), ComponentKind: "artifact",
+	}, t0); err != nil {
+		t.Fatalf("rg.Add(b): %v", err)
+	}
+	if err := vestigium.Save(readyPath, rg); err != nil {
+		t.Fatalf("Save(readyPath): %v", err)
+	}
+	readyRef := contract.GraphRef{Namespace: "demo", GraphID: "repro", Epoch: 1, StorageAlias: "repro-ready", ResolvedPath: readyPath}
+	snapReady, err := obs.Observe(ctx, readyRef, t2)
+	if err != nil {
+		t.Fatalf("Observe(ready): %v", err)
+	}
+	reproReady, err := obs.BuildReproPlan(ctx, readyRef, t2, vestigium.ReproPlanOptions{})
+	if err != nil {
+		t.Fatalf("BuildReproPlan(ready): %v", err)
+	}
+	readyBindings := map[string]contract.MaintenanceSpec{
+		"svc-a.model":    {Graph: "repro", Claim: "svc-a.model", Target: "refresh-model", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+		"svc-a.artifact": {Graph: "repro", Claim: "svc-a.artifact", Target: "rebuild-a", Node: "verify", TTLS: 3600, Attempts: 1, DeadlineS: 300},
+	}
+	projReady, err := observe.ProjectReproPlan(snapReady, reproReady, readyBindings)
+	if err != nil {
+		t.Fatalf("ProjectReproPlan(ready): %v", err)
+	}
+	if projReady.EstimatedStarts != 1 || !slices.Equal(projReady.ReadyFrontier, []string{"svc-a.model"}) || projReady.Claims[0].RepairKey == "" {
+		t.Fatalf("unexpected ProjectReproPlan ready frontier: %+v", projReady)
+	}
+
+	// Nearest exception / error cases.
+	if _, err := observe.BuildReproPlan(nil, t1, vestigium.ReproPlanOptions{}); !contract.IsReason(err, contract.ReasonGraphCorrupt) {
+		t.Fatalf("expected ReasonGraphCorrupt for nil graph, got %v", err)
+	}
+	if _, err := obs.BuildReproPlan(ctx, ref, time.Time{}, vestigium.ReproPlanOptions{}); !contract.IsReason(err, contract.ReasonInvalidTimestamp) {
+		t.Fatalf("expected ReasonInvalidTimestamp for zero timestamp, got %v", err)
+	}
+	if _, err := obs.BuildReproPlan(ctx, ref, t1, vestigium.ReproPlanOptions{TargetIDs: []string{"does-not-exist"}}); !contract.IsReason(err, contract.ReasonMissingReference) {
+		t.Fatalf("expected ReasonMissingReference for unknown TargetID, got %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := obs.BuildReproPlan(canceledCtx, ref, t1, vestigium.ReproPlanOptions{}); !contract.IsReason(err, contract.ReasonCancelled) {
+		t.Fatalf("expected ReasonCancelled for canceled context, got %v", err)
+	}
+	symPath := filepath.Join(dir, "sym-repro.json")
+	if err := os.Symlink(graphPath, symPath); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	symRef := ref
+	symRef.ResolvedPath = symPath
+	if _, err := obs.BuildReproPlan(ctx, symRef, t1, vestigium.ReproPlanOptions{}); !contract.IsReason(err, contract.ReasonGraphSymlink) {
+		t.Fatalf("expected ReasonGraphSymlink for symlink graph path, got %v", err)
 	}
 }

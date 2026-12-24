@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -257,6 +258,52 @@ func TestFariSourceHashSyncAndPromiseSurface(t *testing.T) {
 	for _, want := range []string{`class="trio gap"`, `<h3>Do this every time</h3>`, `<h3>Keep this true</h3>`, `<h3>If it can’t tell, it asks</h3>`} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("promise surface missing %q in %s", want, rendered)
+		}
+	}
+
+	// Verify embedded site_policy.fari SHA-256 sync in site.js and run GJS parity checks.
+	fariRaw, err := os.ReadFile("site_policy.fari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fariSum := sha256.Sum256(fariRaw)
+	wantHeader := "// Source SHA256: " + hex.EncodeToString(fariSum[:])
+	siteJS, err := os.ReadFile("site.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(siteJS), "/* BEGIN faric app -experimental-app -profile js -global __eventumSitePolicy site_policy.fari */") ||
+		!strings.Contains(string(siteJS), wantHeader) ||
+		!strings.Contains(string(siteJS), "/* END faric app */") {
+		t.Fatalf("site.js embedded site_policy.fari block out of sync (want %s)", wantHeader)
+	}
+	if gjs, err := exec.LookPath("gjs"); err == nil {
+		script := `
+globalThis.window = globalThis;
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  readyState: "loading",
+  addEventListener: () => {},
+};
+` + string(siteJS) + `
+const P = globalThis.__eventumSitePolicy;
+function assert(c, m) { if (!c) throw new Error("FAIL: " + m); }
+assert(P.eventum_site_boundaries_ok() === true, "boundaries");
+for (let i = 0; i <= 4; i++) assert(P.safety_hold_sticky(BigInt(i)) === true, "sticky " + i);
+assert(P.review_state_label("café") === "café", "non-ASCII passthrough");
+let threw = false;
+try { P.review_state_label("a".repeat(33)); } catch (_) { threw = true; }
+assert(threw, "cap+1 rejected cleanly");
+`
+		tmp := filepath.Join(t.TempDir(), "check.js")
+		if err := os.WriteFile(tmp, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(gjs, tmp).CombinedOutput()
+		if err != nil {
+			t.Fatalf("gjs eventum site.js parity failed: %v\n%s", err, out)
 		}
 	}
 }

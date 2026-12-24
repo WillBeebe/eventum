@@ -28,7 +28,7 @@ const (
 
 	// PinnedVestigiumVersion is the pinned module version verified in
 	// docs/compatibility.md.
-	PinnedVestigiumVersion = "v0.0.0-20261214010247-e5575d0e89dd"
+	PinnedVestigiumVersion = "v0.0.0-20261223164444-607203a56326"
 )
 
 // Config configures Observer capability reporting. Zero values report the exact
@@ -61,8 +61,8 @@ func New(cfg Config) *Observer {
 }
 
 // Capabilities reports the verified capabilities of the pinned vestigium/v1
-// library and host scheduler lock compatibility. Revocation is always false
-// because vestigium@v0.0.0-20261214010247-e5575d0e89dd has no revocation API.
+// library and host scheduler lock compatibility, including native claim
+// revocation.
 func (o *Observer) Capabilities(_ context.Context) (contract.ClaimCapabilities, error) {
 	lockCompat := schedulerLockSupported()
 	if o != nil && o.cfg.LockCompatOverride != nil {
@@ -70,9 +70,7 @@ func (o *Observer) Capabilities(_ context.Context) (contract.ClaimCapabilities, 
 	}
 	condApply := o != nil && o.cfg.ConditionalApplySupported
 
-	unavail := map[string]string{
-		"revocation": "github.com/WillBeebe/vestigium@" + PinnedVestigiumVersion + " (vestigium/v1) does not provide claim revocation",
-	}
+	unavail := map[string]string{}
 	if !lockCompat {
 		unavail["scheduler_lock_compat"] = "cross-process <graph>.recheck.lock compatibility is unproven on this platform"
 	}
@@ -91,7 +89,7 @@ func (o *Observer) Capabilities(_ context.Context) (contract.ClaimCapabilities, 
 		WriterLock:          writerLock,
 		SchedulerLockCompat: lockCompat,
 		ConditionalApply:    condApply,
-		Revocation:          false,
+		Revocation:          true,
 		UnavailableReasons:  unavail,
 	}, nil
 }
@@ -261,8 +259,9 @@ func ObserveGraph(vg *vestigium.Graph, ref contract.GraphRef, at time.Time, caps
 			return contract.Snapshot{}, err
 		}
 
+		revoked, revokedReason := claimRevocationInfo(cs)
 		reasons := convertStaleReasons(cs.StaleReasons)
-		reasonFP, err := reasonFingerprint(cs.Expired, false, reasons)
+		reasonFP, err := reasonFingerprint(cs.Expired, revoked, reasons)
 		if err != nil {
 			return contract.Snapshot{}, err
 		}
@@ -275,7 +274,7 @@ func ObserveGraph(vg *vestigium.Graph, ref contract.GraphRef, at time.Time, caps
 		}
 
 		expUTC := c.Expiry.UTC()
-		if expUTC.After(atUTC) {
+		if !revoked && expUTC.After(atUTC) {
 			if earliest == nil || expUTC.Before(*earliest) {
 				u := expUTC
 				earliest = &u
@@ -295,7 +294,8 @@ func ObserveGraph(vg *vestigium.Graph, ref contract.GraphRef, at time.Time, caps
 			Depth:                cs.Depth,
 			Stale:                cs.Stale,
 			Expired:              cs.Expired,
-			Revoked:              false,
+			Revoked:              revoked,
+			RevokedReason:        revokedReason,
 			Dependencies:         slices.Clone(targetPin.Dependencies),
 			DependencySnapshots:  convertDepSnapshotsMap(c.DependencySnapshots),
 			StaleReasons:         reasons,
@@ -323,7 +323,7 @@ func ObserveGraph(vg *vestigium.Graph, ref contract.GraphRef, at time.Time, caps
 			Revision:             qi.Revision,
 			Expiry:               qi.Expiry.UTC(),
 			Expired:              qi.Expired,
-			Revoked:              false,
+			Revoked:              qi.Revoked || v.Revoked,
 			Reasons:              slices.Clone(v.StaleReasons),
 			BlockingDependencies: slices.Clone(v.BlockingDependencies),
 		})
@@ -369,7 +369,7 @@ func ClaimPinEntryFromVestigium(c vestigium.Claim) contract.ClaimPinEntry {
 		Revision:            c.Revision,
 		EvidenceSHA256:      c.EvidenceSHA256,
 		ExpiryUTC:           contract.FormatUTC(c.Expiry.UTC()),
-		Revoked:             false,
+		Revoked:             c.Revoked || c.Verdict == "revoked",
 		Dependencies:        deps,
 		DependencySnapshots: snaps,
 	}
@@ -467,11 +467,49 @@ func mapVestigiumError(err error, op string) error {
 		return contract.WrapError(contract.ErrKindInvalid, contract.ReasonMissingReference, op, err)
 	case errors.Is(err, vestigium.ErrCycle):
 		return contract.WrapError(contract.ErrKindPermanent, contract.ReasonGraphCorrupt, op, err)
+	case errors.Is(err, vestigium.ErrExpired):
+		return contract.WrapError(contract.ErrKindInvalid, contract.ReasonClaimExpired, op, err)
+	case errors.Is(err, vestigium.ErrInvalidSignature), errors.Is(err, vestigium.ErrTamperedCapsule):
+		return contract.WrapError(contract.ErrKindPermanent, contract.ReasonProofInvalid, op, err)
 	case errors.Is(err, vestigium.ErrUnsupportedSchema), errors.Is(err, vestigium.ErrCorruptGraph), errors.Is(err, vestigium.ErrInvalidInput):
 		return contract.WrapError(contract.ErrKindPermanent, contract.ReasonGraphCorrupt, op, err)
 	default:
 		return contract.WrapError(contract.ErrKindPermanent, contract.ReasonGraphCorrupt, op, err)
 	}
+}
+
+func claimRevocationInfo(cs vestigium.ClaimStatus) (bool, string) {
+	c := cs.Claim
+	revoked := cs.Revoked || c.Revoked || c.Verdict == "revoked"
+	var fallbackReason string
+	for _, r := range cs.StaleReasons {
+		switch r.Kind {
+		case vestigium.ReasonRevoked:
+			revoked = true
+			if fallbackReason == "" {
+				if r.Detail != "" {
+					fallbackReason = r.Detail
+				} else {
+					fallbackReason = "revoked"
+				}
+			}
+		case vestigium.ReasonUpstreamRevoked:
+			revoked = true
+			if fallbackReason == "" {
+				fallbackReason = "upstream_revoked:" + r.SourceID
+			}
+		}
+	}
+	if !revoked {
+		return false, ""
+	}
+	if c.RevocationReason != "" {
+		return true, c.RevocationReason
+	}
+	if fallbackReason != "" {
+		return true, fallbackReason
+	}
+	return true, "revoked"
 }
 
 func convertDepSnapshotsMap(in map[string]vestigium.DependencySnapshot) map[string]contract.DepSnapshotPin {

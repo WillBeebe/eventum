@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	tadfari "github.com/WillBeebe/eventum/internal/fari5wave4/tad"
 )
 
 // Compile-time check that *Evaluator implements contract.GuardPort.
@@ -91,14 +92,9 @@ func ValidateStepGuard(step contract.StepSpec, target contract.TargetSpec, bindi
 		return nil
 	}
 	g := *step.RequiresFresh
-	if err := validateGuardSpec(g); err != nil {
+	if err := validateGuardSpecWithMax(step.ID, g, maxWaitDeadlineS); err != nil {
 		return err
 	}
-	if maxWaitDeadlineS > 0 && g.WaitDeadlineS > maxWaitDeadlineS {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidDuration,
-			fmt.Sprintf("step %q wait_deadline_s %d exceeds cap %d", step.ID, g.WaitDeadlineS, maxWaitDeadlineS))
-	}
-	// Reject obvious self-wait: step cannot wait on a claim maintained by its own target.
 	targetID := target.ID
 	if targetID == "" {
 		targetID = step.Target
@@ -109,26 +105,7 @@ func ValidateStepGuard(step contract.StepSpec, target contract.TargetSpec, bindi
 				fmt.Sprintf("step %q target %q cannot auto-wait on claim %q produced by the same target", step.ID, targetID, cid))
 		}
 	}
-	if target.EffectMode != "" && !target.EffectMode.Valid() {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-			fmt.Sprintf("target %q has invalid effect_mode %q", targetID, target.EffectMode))
-	}
-	if target.Verify != "" && !target.Verify.Valid() {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-			fmt.Sprintf("target %q has invalid verify level %q", targetID, target.Verify))
-	}
-	// Irreversible targets MUST prove destination commit precondition support.
-	if target.EffectMode == contract.EffectModeIrreversible || target.RequiresPrecondition {
-		if caps == nil || !caps.SupportsPrecondition {
-			return contract.NewError(contract.ErrKindUnsupported, contract.ReasonPreconditionRequired,
-				fmt.Sprintf("irreversible target %q requires destination commit precondition unsupported by executor", targetID))
-		}
-	}
-	if caps != nil && target.Verify != "" && !caps.SupportsVerifyLevel(target.Verify) {
-		return contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-			fmt.Sprintf("target %q requires verify=%q unsupported by adapter %q", targetID, target.Verify, caps.Adapter))
-	}
-	return nil
+	return validateTargetGuardCaps(targetID, target, false, true, caps)
 }
 
 // EvaluateGuard implements contract.GuardPort. It evaluates all claims in
@@ -735,56 +712,48 @@ func (e *Evaluator) ClearWaitDeadline(ctx context.Context, namespace string, run
 	return e.clearWaitDeadline(ctx, namespace, runKey, stepID, now.UTC())
 }
 
-func (e *Evaluator) checkTargetPreconditionAndVerify(ctx context.Context, target contract.TargetSpec) error {
-	if target.EffectMode != "" && !target.EffectMode.Valid() {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-			fmt.Sprintf("target %q has invalid effect_mode %q", target.ID, target.EffectMode))
+func guardAuthzErr(res tadfari.AuthzErr, ferr error) error {
+	if ferr != nil {
+		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, ferr.Error())
 	}
-	if target.Verify != "" && !target.Verify.Valid() {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-			fmt.Sprintf("target %q has invalid verify level %q", target.ID, target.Verify))
-	}
-	needsPrecond := target.EffectMode == contract.EffectModeIrreversible || target.RequiresPrecondition
-	if needsPrecond {
-		if e.capabilities == nil {
-			return contract.NewError(contract.ErrKindUnsupported, contract.ReasonPreconditionRequired,
-				fmt.Sprintf("irreversible target %q requires destination commit precondition capability check (CapabilityProvider not configured)", target.ID))
-		}
-		if target.ID == "" {
-			return contract.NewError(contract.ErrKindUnsupported, contract.ReasonPreconditionRequired,
-				"irreversible target binding requires non-empty target ID to verify destination commit precondition")
-		}
-	}
-	if e.capabilities == nil || target.ID == "" {
+	if res.Ok {
 		return nil
 	}
-	caps, err := e.capabilities.TargetCapabilities(ctx, target)
-	if err != nil {
-		return err
+	return contract.NewError(contract.ErrorKind(res.Kind), contract.ReasonCode(res.Reason), res.Message)
+}
+
+func validateTargetGuardCaps(targetID string, target contract.TargetSpec, reqTargetID, hasProv bool, caps *contract.ExecutorCapabilities) error {
+	var hasCaps, supPre, supVer bool
+	var adapter string
+	if caps != nil {
+		hasCaps, supPre, adapter = true, caps.SupportsPrecondition, caps.Adapter
+		supVer = target.Verify == "" || caps.SupportsVerifyLevel(target.Verify)
 	}
-	if needsPrecond && !caps.SupportsPrecondition {
-		return contract.NewError(contract.ErrKindUnsupported, contract.ReasonPreconditionRequired,
-			fmt.Sprintf("irreversible target %q requires destination commit precondition unsupported by adapter %q", target.ID, caps.Adapter))
+	needsPrecond := target.EffectMode == contract.EffectModeIrreversible || target.RequiresPrecondition
+	return guardAuthzErr(tadfari.TryValidateTargetGuardCaps(
+		targetID, string(target.EffectMode), target.EffectMode.Valid(), string(target.Verify), target.Verify.Valid(),
+		needsPrecond, reqTargetID, hasProv, hasCaps, supPre, supVer, adapter,
+	))
+}
+
+func (e *Evaluator) checkTargetPreconditionAndVerify(ctx context.Context, target contract.TargetSpec) error {
+	var caps *contract.ExecutorCapabilities
+	if e.capabilities != nil && target.ID != "" {
+		cv, err := e.capabilities.TargetCapabilities(ctx, target)
+		if err != nil {
+			return err
+		}
+		caps = &cv
 	}
-	if target.Verify != "" && !caps.SupportsVerifyLevel(target.Verify) {
-		return contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-			fmt.Sprintf("target %q requires verify=%q unsupported by adapter %q", target.ID, target.Verify, caps.Adapter))
-	}
-	return nil
+	return validateTargetGuardCaps(target.ID, target, true, e.capabilities != nil, caps)
 }
 
 func (e *Evaluator) validateSnapshotHealth(ctx context.Context, gcfg GraphConfig, snap contract.Snapshot) error {
-	if !snap.Capabilities.ReadOnlyPlan {
-		return contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-			fmt.Sprintf("graph %q adapter %q lacks read_only_plan capability", gcfg.Ref.GraphID, snap.Capabilities.Adapter))
-	}
-	if gcfg.RequireRevocation && !snap.Capabilities.Revocation {
-		return contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-			fmt.Sprintf("graph %q requires claim revocation unsupported by adapter %q", gcfg.Ref.GraphID, snap.Capabilities.Adapter))
-	}
-	if gcfg.Ref.Epoch > 0 && snap.Graph.Epoch > 0 && snap.Graph.Epoch != gcfg.Ref.Epoch {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
-			fmt.Sprintf("graph %q epoch mismatch: observed=%d expected=%d", gcfg.Ref.GraphID, snap.Graph.Epoch, gcfg.Ref.Epoch))
+	if err := guardAuthzErr(tadfari.TryValidateSnapshotHealth(
+		gcfg.Ref.GraphID, snap.Capabilities.Adapter, snap.Capabilities.ReadOnlyPlan,
+		gcfg.RequireRevocation, snap.Capabilities.Revocation, gcfg.Ref.Epoch, snap.Graph.Epoch,
+	)); err != nil {
+		return err
 	}
 	if e.store != nil {
 		prevObs, err := e.store.ListObservations(ctx, gcfg.Ref.Namespace, gcfg.Ref.GraphID, gcfg.Ref.Epoch)
@@ -1223,25 +1192,18 @@ func validateGuardRequest(req contract.GuardRequest) error {
 	return validateGuardSpec(req.Guard)
 }
 
-func validateGuardSpec(g contract.GuardSpec) error {
+func validateGuardSpec(g contract.GuardSpec) error { return validateGuardSpecWithMax("", g, 0) }
+
+func validateGuardSpecWithMax(stepID string, g contract.GuardSpec, maxWait int64) error {
 	if err := contract.ValidateID(g.Graph); err != nil {
 		return err
-	}
-	if len(g.Claims) == 0 {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, "requires_fresh guard must list at least one claim")
 	}
 	for _, cid := range g.Claims {
 		if err := contract.ValidateID(cid); err != nil {
 			return err
 		}
 	}
-	if !g.OnStale.Valid() {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, fmt.Sprintf("invalid guard on_stale policy %q", g.OnStale))
-	}
-	if g.WaitDeadlineS < 0 {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidDuration, "guard wait_deadline_s must be >= 0")
-	}
-	return nil
+	return guardAuthzErr(tadfari.TryValidateGuardSpecPolicy(stepID, int64(len(g.Claims)), g.OnStale.Valid(), g.WaitDeadlineS, maxWait))
 }
 
 func normalizeClaimList(in []string) []string {

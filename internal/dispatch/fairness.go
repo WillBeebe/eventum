@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	tadfari "github.com/WillBeebe/eventum/internal/fari5wave4/tad"
 )
 
 const (
@@ -28,91 +29,106 @@ const (
 // seconds per docs/runtime.md §4 (1s, 2s, 4s), always bounded by deadline.
 var DefaultRetryDelaysS = []int64{1, 2, 4}
 
-// NextRetryAt computes the next retry UTC instant for 0-based retryIndex using
-// customDelaysS (defaulting to DefaultRetryDelaysS = [1, 2, 4] seconds),
-// strictly bounded by deadline. Returns (zero, false) when retryIndex < 0,
-// delay <= 0, or now+delay reaches or exceeds a non-zero deadline.
+// NextRetryAt computes the next retry UTC instant for 0-based retryIndex via Fari 5.
 func NextRetryAt(now, deadline time.Time, retryIndex int, customDelaysS []int64) (time.Time, bool) {
-	if retryIndex < 0 {
+	u := now.UTC()
+	hasDead := !deadline.IsZero()
+	var dSec, dNsec int64
+	if hasDead {
+		du := deadline.UTC()
+		dSec, dNsec = du.Unix(), int64(du.Nanosecond())
+	}
+	res, err := tadfari.TryNextRetryAt(u.Unix(), int64(u.Nanosecond()), hasDead, dSec, dNsec, int64(retryIndex), customDelaysS)
+	if err != nil || !res.F0 {
 		return time.Time{}, false
 	}
-	delays := customDelaysS
-	if len(delays) == 0 {
-		delays = DefaultRetryDelaysS
-	}
-	idx := retryIndex
-	if idx >= len(delays) {
-		idx = len(delays) - 1
-	}
-	delayS := delays[idx]
-	if delayS <= 0 {
-		return time.Time{}, false
-	}
-	nextAt := now.UTC().Add(time.Duration(delayS) * time.Second)
-	if !deadline.IsZero() && !nextAt.Before(deadline.UTC()) {
-		return time.Time{}, false
-	}
-	return nextAt, true
+	return time.Unix(res.F1, res.F2).UTC(), true
 }
 
 // orderFairRoundRobin groups pending effects by namespace, preserves
 // deterministic (NotBefore ASC, EffectKey ASC) order within each namespace,
-// rotates namespaces strictly after lastNS, and interleaves 1 effect per
-// namespace per round (docs/runtime.md §4).
-func orderFairRoundRobin(effects []contract.EffectRecord, lastNS string) []contract.EffectRecord {
+// rotates namespaces strictly after lastNS, and interleaves via Fari 5.
+func orderFairRoundRobin(effects []contract.EffectRecord, lastNS string) ([]contract.EffectRecord, error) {
 	if len(effects) <= 1 {
-		return slices.Clone(effects)
+		return slices.Clone(effects), nil
 	}
-	byNS := make(map[string][]contract.EffectRecord)
-	for _, eff := range effects {
-		byNS[eff.Namespace] = append(byNS[eff.Namespace], eff)
+	items := make([]tadfari.EffectSortItem, len(effects))
+	for i, eff := range effects {
+		nb := eff.NotBefore.UTC()
+		items[i] = tadfari.EffectSortItem{
+			OrigIdx: int64(i), Namespace: eff.Namespace,
+			NotBeforeSec: nb.Unix(), NotBeforeNsec: int64(nb.Nanosecond()),
+			EffectKey: string(eff.EffectKey),
+		}
 	}
-	namespaces := make([]string, 0, len(byNS))
-	for ns := range byNS {
-		namespaces = append(namespaces, ns)
-		slices.SortFunc(byNS[ns], compareEffectDue)
+	if len(items) <= 4096 {
+		order, err := tadfari.TryOrderFairRoundRobin(items, lastNS)
+		if err != nil {
+			return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("order fair round-robin: %v", err))
+		}
+		out := make([]contract.EffectRecord, len(order))
+		for i, idx := range order {
+			out[i] = effects[idx]
+		}
+		return out, nil
 	}
-	slices.SortFunc(namespaces, strings.Compare)
-
-	// Rotate so the namespace immediately after lastNS goes first.
+	var cmpErr error
+	slices.SortFunc(items, func(a, b tadfari.EffectSortItem) int {
+		if cmpErr != nil {
+			return 0
+		}
+		c, err := tadfari.TryCompareEffectDue(a, b)
+		if err != nil {
+			cmpErr = err
+			return 0
+		}
+		return int(c)
+	})
+	if cmpErr != nil {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("order fair round-robin: %v", cmpErr))
+	}
+	var nsNames []string
+	var buckets [][]contract.EffectRecord
+	for _, it := range items {
+		if len(nsNames) == 0 || nsNames[len(nsNames)-1] != it.Namespace {
+			nsNames = append(nsNames, it.Namespace)
+			buckets = append(buckets, nil)
+		}
+		buckets[len(buckets)-1] = append(buckets[len(buckets)-1], effects[it.OrigIdx])
+	}
 	startIdx := 0
-	if lastNS != "" {
-		for i, ns := range namespaces {
-			if ns > lastNS {
-				startIdx = i
+	if len(nsNames) <= 4097 {
+		idx, err := tadfari.TryNextRrNamespaceIdx(nsNames, lastNS)
+		if err != nil {
+			return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("order fair round-robin: %v", err))
+		}
+		startIdx = int(idx)
+	} else if lastNS != "" {
+		for off := 0; off < len(nsNames); off += 4097 {
+			end := off + 4097
+			if end > len(nsNames) {
+				end = len(nsNames)
+			}
+			idx, err := tadfari.TryNextRrNamespaceIdx(nsNames[off:end], lastNS)
+			if err != nil {
+				return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("order fair round-robin: %v", err))
+			}
+			if idx > 0 || nsNames[off] > lastNS {
+				startIdx = off + int(idx)
 				break
 			}
 		}
 	}
-	rotated := make([]string, 0, len(namespaces))
-	rotated = append(rotated, namespaces[startIdx:]...)
-	rotated = append(rotated, namespaces[:startIdx]...)
-
 	out := make([]contract.EffectRecord, 0, len(effects))
 	for round := 0; len(out) < len(effects); round++ {
-		progressed := false
-		for _, ns := range rotated {
-			list := byNS[ns]
-			if round < len(list) {
-				out = append(out, list[round])
-				progressed = true
+		for step := 0; step < len(buckets); step++ {
+			b := buckets[(startIdx+step)%len(buckets)]
+			if round < len(b) {
+				out = append(out, b[round])
 			}
 		}
-		if !progressed {
-			break
-		}
 	}
-	return out
-}
-
-func compareEffectDue(a, b contract.EffectRecord) int {
-	if !a.NotBefore.Equal(b.NotBefore) {
-		if a.NotBefore.Before(b.NotBefore) {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(string(a.EffectKey), string(b.EffectKey))
+	return out, nil
 }
 
 // emitAdmissionDeferredOnce emits an internal `admission.deferred` journal fact

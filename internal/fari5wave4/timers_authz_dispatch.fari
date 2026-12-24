@@ -1,0 +1,1858 @@
+fari 5
+
+export application eventum_timers_authz_dispatch
+
+profile
+    name "eventum_timers_authz_dispatch"
+    max_loop_steps 4194304
+    max_alloc_bytes 134217728
+    max_call_depth 32
+end
+
+export record CronSpec
+    ok: Bool
+    message: Utf8<0, 256>
+    expr: Utf8<0, 256>
+    minutes: UInt64
+    hours: UInt32
+    dom: UInt32
+    months: UInt16
+    dow: UInt8
+    dom_constrained: Bool
+    dow_constrained: Bool
+end
+
+export record CronTimeOut
+    ok: Bool
+    unix_sec: Int64
+    message: Utf8<0, 256>
+end
+
+export record MisfirePlanOut
+    ok: Bool
+    reason: Utf8<0, 64>
+    message: Utf8<0, 256>
+    emitted_secs: Seq<Int64, 0, 128>
+    dropped_count: Int64
+    next_after_sec: Int64
+end
+
+export record EffectSortItem
+    orig_idx: Int64
+    namespace: Utf8<0, 256>
+    not_before_sec: Int64
+    not_before_nsec: Int64
+    effect_key: Utf8<0, 256>
+end
+
+record RRTagged
+    round: UInt64
+    ns_rank: UInt64
+    orig_idx: Int64
+end
+
+export record GrantItem
+    principal: Utf8<0, 128>
+    capabilities: Seq<Utf8<0, 64>, 0, 32>
+    namespaces: Seq<Utf8<0, 128>, 0, 128>
+    sources: Seq<Utf8<0, 128>, 0, 128>
+    topics: Seq<Utf8<0, 128>, 0, 128>
+    targets: Seq<Utf8<0, 128>, 0, 128>
+    graphs: Seq<Utf8<0, 128>, 0, 128>
+    audiences: Seq<Utf8<0, 128>, 0, 128>
+    is_internal: Bool
+end
+
+export record AuthzErr
+    ok: Bool
+    kind: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    message: Utf8<0, 256>
+end
+
+export record NarrowOut
+    ok: Bool
+    kind: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    message: Utf8<0, 256>
+    grants: Seq<GrantItem, 0, 128>
+end
+
+export record AuthzReqIn
+    principal: Utf8<0, 128>
+    capability: Utf8<0, 64>
+    namespace: Utf8<0, 128>
+    source: Utf8<0, 128>
+    topic: Utf8<0, 128>
+    target_id: Utf8<0, 128>
+    graph_id: Utf8<0, 128>
+    audience: Utf8<0, 128>
+    policy_digest: Utf8<0, 128>
+    internal: Bool
+end
+
+# ---------------------------------------------------------------------------
+# Basic Helpers
+# ---------------------------------------------------------------------------
+
+pure fn ok_a() -> AuthzErr
+    AuthzErr { ok: true, kind: "", reason: "", message: "" }
+end
+
+pure fn err_a(kind: Utf8<0, 32>, reason: Utf8<0, 64>, msg: Utf8<0, 256>) -> AuthzErr
+    AuthzErr { ok: false, kind: kind, reason: reason, message: msg }
+end
+
+pure fn concat_256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match r
+        Ok(v) -> v
+        Err(_) -> a
+    end
+end
+
+pure fn slice_256(s: Utf8<0, 256>, lo: UInt64, hi: UInt64) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(lo, hi)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn append_s256_8(xs: Seq<Utf8<0, 256>, 0, 8>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 8>
+    let r: Result<Seq<Utf8<0, 256>, 0, 8>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_s64_32(xs: Seq<Utf8<0, 64>, 0, 32>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 32>
+    let r: Result<Seq<Utf8<0, 64>, 0, 32>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_s128_128(xs: Seq<Utf8<0, 128>, 0, 128>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let r: Result<Seq<Utf8<0, 128>, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i64_128(xs: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+    let r: Result<Seq<Int64, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i64_4096(xs: Seq<Int64, 0, 4096>, v: Int64) -> Seq<Int64, 0, 4096>
+    let r: Result<Seq<Int64, 0, 4096>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_s256_4096(xs: Seq<Utf8<0, 256>, 0, 4096>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 4096>
+    let r: Result<Seq<Utf8<0, 256>, 0, 4096>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_rr_4096(xs: Seq<RRTagged, 0, 4096>, v: RRTagged) -> Seq<RRTagged, 0, 4096>
+    let r: Result<Seq<RRTagged, 0, 4096>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_grant_128(xs: Seq<GrantItem, 0, 128>, v: GrantItem) -> Seq<GrantItem, 0, 128>
+    let r: Result<Seq<GrantItem, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn set_add_128(s: Set<Utf8<0, 128>, 256>, x: Utf8<0, 128>) -> Set<Utf8<0, 128>, 256>
+    let r: Result<Set<Utf8<0, 128>, 256>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+pure fn str_eq(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let na: UInt64 = a.byte_len()
+    if na != b.byte_len() then
+        return false
+    end
+    repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= na then
+            break true
+        end
+        if a.byte_at(ci).unwrap_or(0u8) != b.byte_at(ci).unwrap_or(0u8) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_s256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Int8
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na < nb then na else nb end
+    repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= lim then
+            if na < nb then break -1i8 else if na > nb then break 1i8 else break 0i8 end end
+        end
+        let ba: UInt8 = a.byte_at(ci).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(ci).unwrap_or(0u8)
+        if ba < bb then break -1i8 end
+        if ba > bb then break 1i8 end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_s64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Int8
+    cmp_s256(a, b)
+end
+
+pure fn cmp_s128(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Int8
+    cmp_s256(a, b)
+end
+
+pure fn cmp_grant(a: GrantItem, b: GrantItem) -> Int8
+    cmp_s128(a.principal, b.principal)
+end
+
+pure fn is_ws_byte(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+end
+
+pure fn is_ascii_alpha_num(b: UInt8) -> Bool
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+end
+
+pure fn is_ascii_lower(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_valid_id(id: Utf8<0, 128>) -> Bool
+    let n: UInt64 = id.byte_len()
+    if n == 0u64 || n > 128u64 then
+        return false
+    end
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        let b: UInt8 = id.byte_at(ci).unwrap_or(0u8)
+        let ok: Bool = is_ascii_alpha_num(b) || b == 46u8 || b == 95u8 || b == 45u8
+        if !ok then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn is_valid_topic(topic: Utf8<0, 128>) -> Bool
+    let n: UInt64 = topic.byte_len()
+    if n == 0u64 || n > 128u64 then
+        return false
+    end
+    repeat max_iters 129 with i: UInt64 = 0u64, seg: UInt64 = 0u64
+        let ci: UInt64 = i
+        let cseg: UInt64 = seg
+        if ci >= n then
+            break cseg > 0u64
+        end
+        let b: UInt8 = topic.byte_at(ci).unwrap_or(0u8)
+        if b == 46u8 then
+            if cseg == 0u64 then
+                break false
+            end
+            continue(ci + 1u64, 0u64)
+        else
+            let ch_ok: Bool = if cseg == 0u64 then is_ascii_lower(b) else (is_ascii_lower(b) || is_ascii_digit(b) || b == 95u8 || b == 45u8) end
+            if !ch_ok then
+                break false
+            end
+            continue(ci + 1u64, cseg + 1u64)
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Section 1: UTC Gregorian Calendar & 5-Field Cron Engine
+# ---------------------------------------------------------------------------
+
+pure fn max_month_day_leap(m: Int64) -> Int64
+    if m == 2i64 then
+        return 29i64
+    end
+    if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 then
+        return 30i64
+    end
+    31i64
+end
+
+pure fn days_from_civil(y: Int64, m: Int64, d: Int64) -> Int64
+    let y0: Int64 = if m <= 2i64 then y - 1i64 else y end
+    let era: Int64 = y0 / 400i64
+    let yoe: Int64 = y0 - era * 400i64
+    let mp: Int64 = if m > 2i64 then m - 3i64 else m + 9i64 end
+    let doy: Int64 = (153i64 * mp + 2i64) / 5i64 + d - 1i64
+    let doe: Int64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+end
+
+pure fn civil_from_days(z: Int64) -> (Int64, Int64, Int64)
+    let z2: Int64 = z + 719468i64
+    let era: Int64 = z2 / 146097i64
+    let doe: Int64 = z2 - era * 146097i64
+    let yoe: Int64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y: Int64 = yoe + era * 400i64
+    let doy: Int64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: Int64 = (5i64 * doy + 2i64) / 153i64
+    let d: Int64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m: Int64 = if mp < 10i64 then mp + 3i64 else mp - 9i64 end
+    let yr: Int64 = if m <= 2i64 then y + 1i64 else y end
+    (yr, m, d)
+end
+
+pure fn weekday_from_days(z: Int64) -> Int64
+    (((z + 4i64) % 7i64) + 7i64) % 7i64
+end
+
+pure fn split_unix_day(sec: Int64) -> (Int64, Int64)
+    let rem: Int64 = sec % 86400i64
+    if rem < 0i64 then
+        return (sec / 86400i64 - 1i64, rem + 86400i64)
+    end
+    (sec / 86400i64, rem)
+end
+
+pure fn floor_minute(sec: Int64) -> Int64
+    let rem: Int64 = sec % 60i64
+    if rem < 0i64 then
+        return sec - (rem + 60i64)
+    end
+    sec - rem
+end
+
+pure fn unix_from_ymdhms(y: Int64, m: Int64, d: Int64, h: Int64, mn: Int64) -> Int64
+    days_from_civil(y, m, d) * 86400i64 + h * 3600i64 + mn * 60i64
+end
+
+pure fn parse_nonneg_int(s: Utf8<0, 256>) -> (Bool, Int64)
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 19u64 then
+        return (false, 0i64)
+    end
+    repeat max_iters 20 with i: UInt64 = 0u64, acc: Int64 = 0i64
+        let ci: UInt64 = i
+        let cacc: Int64 = acc
+        if ci >= n then
+            break (true, cacc)
+        end
+        let b: UInt8 = s.byte_at(ci).unwrap_or(0u8)
+        if b < 48u8 || b > 57u8 then
+            break (false, 0i64)
+        end
+        let d: Int64 = (b - 48u8) as Int64
+        if cacc > 922337203685477580i64 || (cacc == 922337203685477580i64 && d > 7i64) then
+            break (false, 0i64)
+        end
+        continue(ci + 1u64, cacc * 10i64 + d)
+    end
+end
+
+pure fn find_byte(s: Utf8<0, 256>, lo: UInt64, hi: UInt64, target: UInt8) -> (Bool, UInt64)
+    repeat max_iters 257 with i: UInt64 = lo
+        let ci: UInt64 = i
+        if ci >= hi then
+            break (false, hi)
+        end
+        if s.byte_at(ci).unwrap_or(0u8) == target then
+            break (true, ci)
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn parse_cron_item(item: Utf8<0, 256>, min_v: Int64, max_v: Int64) -> (Bool, UInt64, Utf8<0, 256>)
+    let n: UInt64 = item.byte_len()
+    if n == 0u64 then
+        return (false, 0u64, "cron field contains empty list item")
+    end
+    let sl1: (Bool, UInt64) = find_byte(item, 0u64, n, 47u8)
+    let step_res: (Bool, Int64, Utf8<0, 256>, Bool) = if sl1.0 then
+        let sl2: (Bool, UInt64) = find_byte(item, sl1.1 + 1u64, n, 47u8)
+        if sl2.0 then
+            (false, 0i64, "", true)
+        else
+            let step_s: Utf8<0, 256> = slice_256(item, sl1.1 + 1u64, n)
+            let ps: (Bool, Int64) = parse_nonneg_int(step_s)
+            if !ps.0 || ps.1 < 1i64 then
+                (false, 0i64, "", true)
+            else
+                (true, ps.1, slice_256(item, 0u64, sl1.1), true)
+            end
+        end
+    else
+        (true, 1i64, item, false)
+    end
+    if !step_res.0 then
+        return (false, 0u64, "invalid cron step")
+    end
+    let step: Int64 = step_res.1
+    let base: Utf8<0, 256> = step_res.2
+    let has_step: Bool = step_res.3
+    let bn: UInt64 = base.byte_len()
+    let dash1: (Bool, UInt64) = find_byte(base, 0u64, bn, 45u8)
+    let bounds: (Bool, Int64, Int64) = if str_eq(base, "*") then
+        (true, min_v, max_v)
+    else
+        if dash1.0 then
+            let dash2: (Bool, UInt64) = find_byte(base, dash1.1 + 1u64, bn, 45u8)
+            if dash2.0 then
+                (false, 0i64, 0i64)
+            else
+                let pa: (Bool, Int64) = parse_nonneg_int(slice_256(base, 0u64, dash1.1))
+                let pb: (Bool, Int64) = parse_nonneg_int(slice_256(base, dash1.1 + 1u64, bn))
+                if !pa.0 || !pb.0 || pa.1 < min_v || pb.1 > max_v || pa.1 > pb.1 then
+                    (false, 0i64, 0i64)
+                else
+                    (true, pa.1, pb.1)
+                end
+            end
+        else
+            if has_step then
+                (false, 0i64, 0i64)
+            else
+                let pv: (Bool, Int64) = parse_nonneg_int(base)
+                if !pv.0 || pv.1 < min_v || pv.1 > max_v then
+                    (false, 0i64, 0i64)
+                else
+                    (true, pv.1, pv.1)
+                end
+            end
+        end
+    end
+    if !bounds.0 then
+        return (false, 0u64, "invalid cron range or value")
+    end
+    let lo: Int64 = bounds.1
+    let hi: Int64 = bounds.2
+    let mask: UInt64 = repeat max_iters 65 with v: Int64 = lo, m: UInt64 = 0u64
+        let cv: Int64 = v
+        let cm: UInt64 = m
+        let nm: UInt64 = cm | (1u64 << (cv as UInt64))
+        if step > hi - cv then
+            break nm
+        end
+        continue(cv + step, nm)
+    end
+    (true, mask, "")
+end
+
+pure fn parse_cron_field(field: Utf8<0, 256>, min_v: Int64, max_v: Int64) -> (Bool, UInt64, Utf8<0, 256>)
+    let n: UInt64 = field.byte_len()
+    if n == 0u64 then
+        return (false, 0u64, "cron field is empty")
+    end
+    repeat max_iters 129 with pos: UInt64 = 0u64, mask: UInt64 = 0u64
+        let cpos: UInt64 = pos
+        let cmask: UInt64 = mask
+        let comma: (Bool, UInt64) = find_byte(field, cpos, n, 44u8)
+        let seg_end: UInt64 = if comma.0 then comma.1 else n end
+        let item: Utf8<0, 256> = slice_256(field, cpos, seg_end)
+        let r: (Bool, UInt64, Utf8<0, 256>) = parse_cron_item(item, min_v, max_v)
+        if !r.0 then
+            break (false, 0u64, r.2)
+        end
+        let nm: UInt64 = cmask | r.1
+        if !comma.0 then
+            break (true, nm, "")
+        end
+        continue(seg_end + 1u64, nm)
+    end
+end
+
+pure fn has_possible_month_day(months: UInt16, dom: UInt32) -> Bool
+    repeat max_iters 13 with m: Int64 = 1i64
+        let cm: Int64 = m
+        if cm > 12i64 then
+            break false
+        end
+        let m_on: Bool = ((months as UInt64) & (1u64 << (cm as UInt64))) != 0u64
+        let hit: Bool = if m_on then
+            let md: Int64 = max_month_day_leap(cm)
+            repeat max_iters 32 with d: Int64 = 1i64
+                let cd: Int64 = d
+                if cd > md then
+                    break false
+                end
+                if ((dom as UInt64) & (1u64 << (cd as UInt64))) != 0u64 then
+                    break true
+                end
+                continue(cd + 1i64)
+            end
+        else
+            false
+        end
+        if hit then
+            break true
+        end
+        continue(cm + 1i64)
+    end
+end
+
+pure fn bad_cron(msg: Utf8<0, 256>) -> CronSpec
+    CronSpec { ok: false, message: msg, expr: "", minutes: 0u64, hours: 0u32, dom: 0u32, months: 0u16, dow: 0u8, dom_constrained: false, dow_constrained: false }
+end
+
+export pure fn parse_cron(expr: Utf8<0, 256>) -> CronSpec
+    let n: UInt64 = expr.byte_len()
+    if n == 0u64 then
+        return bad_cron("cron expression must not be empty")
+    end
+    let ascii_ok: Bool = repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        if expr.byte_at(ci).unwrap_or(0u8) > 127u8 then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+    if !ascii_ok then
+        return bad_cron("cron must contain only ASCII characters")
+    end
+    let init_f: Seq<Utf8<0, 256>, 0, 8> = []
+    let toks: (Bool, Seq<Utf8<0, 256>, 0, 8>) = repeat max_iters 257 with pos: UInt64 = 0u64, acc: Seq<Utf8<0, 256>, 0, 8> = init_f
+        let cpos: UInt64 = pos
+        let cacc: Seq<Utf8<0, 256>, 0, 8> = acc
+        let s: UInt64 = repeat max_iters 257 with k: UInt64 = cpos
+            let ck: UInt64 = k
+            if ck >= n || !is_ws_byte(expr.byte_at(ck).unwrap_or(0u8)) then
+                break ck
+            end
+            continue(ck + 1u64)
+        end
+        if s >= n then
+            break (true, cacc)
+        end
+        let e: UInt64 = repeat max_iters 257 with k: UInt64 = s
+            let ck: UInt64 = k
+            if ck >= n || is_ws_byte(expr.byte_at(ck).unwrap_or(0u8)) then
+                break ck
+            end
+            continue(ck + 1u64)
+        end
+        if cacc.len() >= 5u64 then
+            break (false, cacc)
+        end
+        continue(e, append_s256_8(cacc, slice_256(expr, s, e)))
+    end
+    if !toks.0 || toks.1.len() != 5u64 then
+        return bad_cron("cron must have exactly 5 fields")
+    end
+    let f0: Utf8<0, 256> = toks.1.get(0u64).unwrap_or("")
+    let f1: Utf8<0, 256> = toks.1.get(1u64).unwrap_or("")
+    let f2: Utf8<0, 256> = toks.1.get(2u64).unwrap_or("")
+    let f3: Utf8<0, 256> = toks.1.get(3u64).unwrap_or("")
+    let f4: Utf8<0, 256> = toks.1.get(4u64).unwrap_or("")
+    let dom_c: Bool = !str_eq(f2, "*")
+    let dow_c: Bool = !str_eq(f4, "*")
+    if dom_c && dow_c then
+        return bad_cron("cron cannot constrain both day-of-month and weekday")
+    end
+    let r0: (Bool, UInt64, Utf8<0, 256>) = parse_cron_field(f0, 0i64, 59i64)
+    if !r0.0 then
+        return bad_cron(r0.2)
+    end
+    let r1: (Bool, UInt64, Utf8<0, 256>) = parse_cron_field(f1, 0i64, 23i64)
+    if !r1.0 then
+        return bad_cron(r1.2)
+    end
+    let r2: (Bool, UInt64, Utf8<0, 256>) = parse_cron_field(f2, 1i64, 31i64)
+    if !r2.0 then
+        return bad_cron(r2.2)
+    end
+    let r3: (Bool, UInt64, Utf8<0, 256>) = parse_cron_field(f3, 1i64, 12i64)
+    if !r3.0 then
+        return bad_cron(r3.2)
+    end
+    let r4: (Bool, UInt64, Utf8<0, 256>) = parse_cron_field(f4, 0i64, 6i64)
+    if !r4.0 then
+        return bad_cron(r4.2)
+    end
+    let m16: UInt16 = r3.1 as UInt16
+    let d32: UInt32 = r2.1 as UInt32
+    if dom_c && !has_possible_month_day(m16, d32) then
+        return bad_cron("cron matches no valid calendar date")
+    end
+    let canon: Utf8<0, 256> = concat_256(concat_256(concat_256(f0, " "), concat_256(f1, " ")), concat_256(concat_256(f2, " "), concat_256(concat_256(f3, " "), f4)))
+    CronSpec {
+        ok: true, message: "", expr: canon,
+        minutes: r0.1, hours: r1.1 as UInt32, dom: d32, months: m16, dow: r4.1 as UInt8,
+        dom_constrained: dom_c, dow_constrained: dow_c
+    }
+end
+
+pure fn cron_matches_day(cs: CronSpec, d: Int64, dow: Int64) -> Bool
+    if cs.dom_constrained then
+        return ((cs.dom as UInt64) & (1u64 << (d as UInt64))) != 0u64
+    end
+    if cs.dow_constrained then
+        return ((cs.dow as UInt64) & (1u64 << (dow as UInt64))) != 0u64
+    end
+    true
+end
+
+export pure fn cron_matches_minute(cs: CronSpec, unix_sec: Int64) -> Bool
+    let ds: (Int64, Int64) = split_unix_day(unix_sec)
+    let ymd: (Int64, Int64, Int64) = civil_from_days(ds.0)
+    let h: Int64 = ds.1 / 3600i64
+    let mn: Int64 = (ds.1 % 3600i64) / 60i64
+    if (cs.minutes & (1u64 << (mn as UInt64))) == 0u64 then
+        return false
+    end
+    if ((cs.hours as UInt64) & (1u64 << (h as UInt64))) == 0u64 then
+        return false
+    end
+    if ((cs.months as UInt64) & (1u64 << (ymd.1 as UInt64))) == 0u64 then
+        return false
+    end
+    cron_matches_day(cs, ymd.2, weekday_from_days(ds.0))
+end
+
+export pure fn cron_matches_exact(cs: CronSpec, unix_sec: Int64, nsec: Int64) -> Bool
+    if nsec != 0i64 || (unix_sec % 60i64) != 0i64 then
+        return false
+    end
+    cron_matches_minute(cs, unix_sec)
+end
+
+pure fn cron_find_forward(cs: CronSpec, start_sec: Int64) -> CronTimeOut
+    let ds0: (Int64, Int64) = split_unix_day(start_sec)
+    let ymd0: (Int64, Int64, Int64) = civil_from_days(ds0.0)
+    let max_year: Int64 = if ymd0.0 + 12i64 > 9999i64 then 9999i64 else ymd0.0 + 12i64 end
+    repeat max_iters 16384 with cur: Int64 = start_sec
+        let ct: Int64 = cur
+        let ds: (Int64, Int64) = split_unix_day(ct)
+        let ymd: (Int64, Int64, Int64) = civil_from_days(ds.0)
+        if ymd.0 > max_year then
+            break CronTimeOut { ok: false, unix_sec: 0i64, message: "no UTC occurrence found within 12 years" }
+        end
+        if ((cs.months as UInt64) & (1u64 << (ymd.1 as UInt64))) == 0u64 then
+            let ny: Int64 = if ymd.1 == 12i64 then ymd.0 + 1i64 else ymd.0 end
+            let nm: Int64 = if ymd.1 == 12i64 then 1i64 else ymd.1 + 1i64 end
+            if ny > max_year then
+                break CronTimeOut { ok: false, unix_sec: 0i64, message: "no UTC occurrence found within 12 years" }
+            end
+            continue(unix_from_ymdhms(ny, nm, 1i64, 0i64, 0i64))
+        end
+        if !cron_matches_day(cs, ymd.2, weekday_from_days(ds.0)) then
+            continue((ds.0 + 1i64) * 86400i64)
+        end
+        let h: Int64 = ds.1 / 3600i64
+        if ((cs.hours as UInt64) & (1u64 << (h as UInt64))) == 0u64 then
+            continue(ds.0 * 86400i64 + (h + 1i64) * 3600i64)
+        end
+        let mn: Int64 = (ds.1 % 3600i64) / 60i64
+        if (cs.minutes & (1u64 << (mn as UInt64))) == 0u64 then
+            continue(ct + 60i64)
+        end
+        break CronTimeOut { ok: true, unix_sec: ct, message: "" }
+    end
+end
+
+pure fn cron_find_backward(cs: CronSpec, start_sec: Int64) -> CronTimeOut
+    let ds0: (Int64, Int64) = split_unix_day(start_sec)
+    let ymd0: (Int64, Int64, Int64) = civil_from_days(ds0.0)
+    let min_year: Int64 = if ymd0.0 - 12i64 < 1i64 then 1i64 else ymd0.0 - 12i64 end
+    repeat max_iters 16384 with cur: Int64 = start_sec
+        let ct: Int64 = cur
+        let ds: (Int64, Int64) = split_unix_day(ct)
+        let ymd: (Int64, Int64, Int64) = civil_from_days(ds.0)
+        if ymd.0 < min_year then
+            break CronTimeOut { ok: false, unix_sec: 0i64, message: "no prior UTC occurrence found within 12 years" }
+        end
+        if ((cs.months as UInt64) & (1u64 << (ymd.1 as UInt64))) == 0u64 then
+            let prev_m: Int64 = unix_from_ymdhms(ymd.0, ymd.1, 1i64, 0i64, 0i64) - 60i64
+            let pds: (Int64, Int64) = split_unix_day(prev_m)
+            if civil_from_days(pds.0).0 < min_year then
+                break CronTimeOut { ok: false, unix_sec: 0i64, message: "no prior UTC occurrence found within 12 years" }
+            end
+            continue(prev_m)
+        end
+        if !cron_matches_day(cs, ymd.2, weekday_from_days(ds.0)) then
+            let prev_d: Int64 = ds.0 * 86400i64 - 60i64
+            let pds: (Int64, Int64) = split_unix_day(prev_d)
+            if civil_from_days(pds.0).0 < min_year then
+                break CronTimeOut { ok: false, unix_sec: 0i64, message: "no prior UTC occurrence found within 12 years" }
+            end
+            continue(prev_d)
+        end
+        let h: Int64 = ds.1 / 3600i64
+        if ((cs.hours as UInt64) & (1u64 << (h as UInt64))) == 0u64 then
+            let prev_h: Int64 = ds.0 * 86400i64 + h * 3600i64 - 60i64
+            let pds: (Int64, Int64) = split_unix_day(prev_h)
+            if civil_from_days(pds.0).0 < min_year then
+                break CronTimeOut { ok: false, unix_sec: 0i64, message: "no prior UTC occurrence found within 12 years" }
+            end
+            continue(prev_h)
+        end
+        let mn: Int64 = (ds.1 % 3600i64) / 60i64
+        if (cs.minutes & (1u64 << (mn as UInt64))) == 0u64 then
+            continue(ct - 60i64)
+        end
+        break CronTimeOut { ok: true, unix_sec: ct, message: "" }
+    end
+end
+
+export pure fn cron_next_after(cs: CronSpec, unix_sec: Int64) -> CronTimeOut
+    cron_find_forward(cs, floor_minute(unix_sec) + 60i64)
+end
+
+export pure fn cron_next_on_or_after(cs: CronSpec, unix_sec: Int64, nsec: Int64) -> CronTimeOut
+    let fl: Int64 = floor_minute(unix_sec)
+    let start: Int64 = if fl == unix_sec && nsec == 0i64 then fl else fl + 60i64 end
+    cron_find_forward(cs, start)
+end
+
+export pure fn cron_prev_on_or_before(cs: CronSpec, unix_sec: Int64) -> CronTimeOut
+    cron_find_backward(cs, floor_minute(unix_sec))
+end
+
+pure fn popcount_bits(mask: UInt64, limit: UInt64) -> Int64
+    repeat max_iters 65 with i: UInt64 = 0u64, cnt: Int64 = 0i64
+        let ci: UInt64 = i
+        let ccnt: Int64 = cnt
+        if ci >= limit then
+            break ccnt
+        end
+        let add: Int64 = if (mask & (1u64 << ci)) != 0u64 then 1i64 else 0i64 end
+        continue(ci + 1u64, ccnt + add)
+    end
+end
+
+pure fn count_within_day(cs: CronSpec, day_z: Int64, min_start: Int64, min_end: Int64) -> Int64
+    let ymd: (Int64, Int64, Int64) = civil_from_days(day_z)
+    if ((cs.months as UInt64) & (1u64 << (ymd.1 as UInt64))) == 0u64 || !cron_matches_day(cs, ymd.2, weekday_from_days(day_z)) then
+        return 0i64
+    end
+    if min_start > min_end then
+        return 0i64
+    end
+    let sh: Int64 = min_start / 60i64
+    let sm: Int64 = min_start % 60i64
+    let eh: Int64 = min_end / 60i64
+    let em: Int64 = min_end % 60i64
+    let mins_per_hr: Int64 = popcount_bits(cs.minutes, 60u64)
+    repeat max_iters 25 with h: Int64 = sh, cnt: Int64 = 0i64
+        let ch: Int64 = h
+        let ccnt: Int64 = cnt
+        if ch > eh then
+            break ccnt
+        end
+        if ((cs.hours as UInt64) & (1u64 << (ch as UInt64))) == 0u64 then
+            continue(ch + 1i64, ccnt)
+        else
+            if ch > sh && ch < eh then
+                continue(ch + 1i64, ccnt + mins_per_hr)
+            else
+                let lo: Int64 = if ch == sh then sm else 0i64 end
+                let hi: Int64 = if ch == eh then em else 59i64 end
+                let add: Int64 = repeat max_iters 61 with m: Int64 = lo, mc: Int64 = 0i64
+                    let cm: Int64 = m
+                    let cmc: Int64 = mc
+                    if cm > hi then
+                        break cmc
+                    end
+                    let inc: Int64 = if (cs.minutes & (1u64 << (cm as UInt64))) != 0u64 then 1i64 else 0i64 end
+                    continue(cm + 1i64, cmc + inc)
+                end
+                continue(ch + 1i64, ccnt + add)
+            end
+        end
+    end
+end
+
+export pure fn cron_count_between(cs: CronSpec, start_sec: Int64, start_nsec: Int64, end_sec: Int64) -> Int64
+    let sfl: Int64 = floor_minute(start_sec)
+    let s: Int64 = if sfl == start_sec && start_nsec == 0i64 then sfl else sfl + 60i64 end
+    let e: Int64 = floor_minute(end_sec)
+    if s > e then
+        return 0i64
+    end
+    let sds: (Int64, Int64) = split_unix_day(s)
+    let eds: (Int64, Int64) = split_unix_day(e)
+    let smin: Int64 = sds.1 / 60i64
+    let emin: Int64 = eds.1 / 60i64
+    if sds.0 == eds.0 then
+        return count_within_day(cs, sds.0, smin, emin)
+    end
+    let first_cnt: Int64 = count_within_day(cs, sds.0, smin, 1439i64)
+    let last_cnt: Int64 = count_within_day(cs, eds.0, 0i64, emin)
+    let per_day: Int64 = popcount_bits(cs.hours as UInt64, 24u64) * popcount_bits(cs.minutes, 60u64)
+    let mid_cnt: Int64 = repeat max_iters 65536 with dz: Int64 = sds.0 + 1i64, tot: Int64 = 0i64
+        let cdz: Int64 = dz
+        let ctot: Int64 = tot
+        if cdz >= eds.0 then
+            break ctot
+        end
+        let ymd: (Int64, Int64, Int64) = civil_from_days(cdz)
+        if ((cs.months as UInt64) & (1u64 << (ymd.1 as UInt64))) == 0u64 then
+            let ny: Int64 = if ymd.1 == 12i64 then ymd.0 + 1i64 else ymd.0 end
+            let nm: Int64 = if ymd.1 == 12i64 then 1i64 else ymd.1 + 1i64 end
+            continue(days_from_civil(ny, nm, 1i64), ctot)
+        else
+            let add: Int64 = if cron_matches_day(cs, ymd.2, weekday_from_days(cdz)) then per_day else 0i64 end
+            continue(cdz + 1i64, ctot + add)
+        end
+    end
+    first_cnt + mid_cnt + last_cnt
+end
+
+# ---------------------------------------------------------------------------
+# Section 2: Misfire Policy & Planner
+# ---------------------------------------------------------------------------
+
+export pure fn validate_misfire_config(policy: Utf8<0, 32>, catch_up_limit: Int64) -> (Bool, Int64, Utf8<0, 256>)
+    let valid_pol: Bool = str_eq(policy, "skip") || str_eq(policy, "coalesce") || str_eq(policy, "catch_up")
+    if !valid_pol then
+        return (false, 0i64, concat_256("invalid misfire policy ", policy))
+    end
+    if str_eq(policy, "catch_up") then
+        let lim: Int64 = if catch_up_limit == 0i64 then 100i64 else catch_up_limit end
+        if lim < 1i64 || lim > 100i64 then
+            return (false, 0i64, "catch_up_limit must be in [1, 100]")
+        end
+        return (true, lim, "")
+    end
+    if catch_up_limit != 0i64 then
+        return (false, 0i64, "catch_up_limit is only valid for misfire=catch_up")
+    end
+    (true, 0i64, "")
+end
+
+pure fn bad_misfire(reason: Utf8<0, 64>, msg: Utf8<0, 256>) -> MisfirePlanOut
+    MisfirePlanOut { ok: false, reason: reason, message: msg, emitted_secs: [], dropped_count: 0i64, next_after_sec: 0i64 }
+end
+
+export pure fn plan_cron_misfire(
+    cs: CronSpec,
+    due_sec: Int64,
+    due_nsec: Int64,
+    now_sec: Int64,
+    now_nsec: Int64,
+    policy: Utf8<0, 32>,
+    catch_up_limit: Int64
+) -> MisfirePlanOut
+    let cfg: (Bool, Int64, Utf8<0, 256>) = validate_misfire_config(policy, catch_up_limit)
+    if !cfg.0 then
+        return bad_misfire("invalid_cron", cfg.2)
+    end
+    let limit: Int64 = cfg.1
+    if now_sec < due_sec || (now_sec == due_sec && now_nsec < due_nsec) then
+        return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [], dropped_count: 0i64, next_after_sec: due_sec }
+    end
+    let fn_res: CronTimeOut = cron_next_on_or_after(cs, due_sec, due_nsec)
+    if !fn_res.ok then
+        return bad_misfire("invalid_cron", fn_res.message)
+    end
+    let first_nom: Int64 = fn_res.unix_sec
+    if first_nom > now_sec || (first_nom == now_sec && now_nsec < 0i64) then
+        return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [], dropped_count: 0i64, next_after_sec: first_nom }
+    end
+    let cur_min: Int64 = floor_minute(now_sec)
+    let nf_res: CronTimeOut = cron_next_after(cs, cur_min)
+    if !nf_res.ok then
+        return bad_misfire("invalid_cron", nf_res.message)
+    end
+    let next_fut: Int64 = nf_res.unix_sec
+    let total_due: Int64 = cron_count_between(cs, first_nom, 0i64, cur_min)
+    if total_due == 0i64 then
+        return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [], dropped_count: 0i64, next_after_sec: next_fut }
+    end
+    if str_eq(policy, "skip") then
+        if first_nom <= cur_min && cron_matches_exact(cs, cur_min, 0i64) then
+            let drop: Int64 = if total_due > 1i64 then total_due - 1i64 else 0i64 end
+            return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [cur_min], dropped_count: drop, next_after_sec: next_fut }
+        end
+        return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [], dropped_count: total_due, next_after_sec: next_fut }
+    end
+    if str_eq(policy, "coalesce") then
+        let lat: CronTimeOut = cron_prev_on_or_before(cs, cur_min)
+        if !lat.ok then
+            return bad_misfire("invalid_cron", lat.message)
+        end
+        if lat.unix_sec < first_nom then
+            return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [], dropped_count: 0i64, next_after_sec: next_fut }
+        end
+        let drop: Int64 = if total_due > 1i64 then total_due - 1i64 else 0i64 end
+        return MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: [lat.unix_sec], dropped_count: drop, next_after_sec: next_fut }
+    end
+    # catch_up: newest `want` occurrences in chronological order
+    let want: Int64 = if limit > total_due then total_due else limit end
+    let init_rev: Seq<Int64, 0, 128> = []
+    let rev_res: (Bool, Seq<Int64, 0, 128>, Utf8<0, 256>) = repeat max_iters 105 with cursor: Int64 = cur_min, acc: Seq<Int64, 0, 128> = init_rev
+        let cc: Int64 = cursor
+        let cacc: Seq<Int64, 0, 128> = acc
+        if (cacc.len() as Int64) >= want then
+            break (true, cacc, "")
+        end
+        let pr: CronTimeOut = cron_prev_on_or_before(cs, cc)
+        if !pr.ok then
+            break (false, [], pr.message)
+        end
+        if pr.unix_sec < first_nom then
+            break (true, cacc, "")
+        end
+        continue(pr.unix_sec - 60i64, append_i64_128(cacc, pr.unix_sec))
+    end
+    if !rev_res.0 then
+        return bad_misfire("invalid_cron", rev_res.2)
+    end
+    let nrev: UInt64 = rev_res.1.len()
+    let init_em: Seq<Int64, 0, 128> = []
+    let emitted: Seq<Int64, 0, 128> = repeat max_iters 105 with i: UInt64 = 0u64, acc: Seq<Int64, 0, 128> = init_em
+        let ci: UInt64 = i
+        let cacc: Seq<Int64, 0, 128> = acc
+        if ci >= nrev then
+            break cacc
+        end
+        let v: Int64 = rev_res.1.get(nrev - 1u64 - ci).unwrap_or(0i64)
+        continue(ci + 1u64, append_i64_128(cacc, v))
+    end
+    let rem: Int64 = total_due - (nrev as Int64)
+    let drop: Int64 = if rem > 0i64 then rem else 0i64 end
+    MisfirePlanOut { ok: true, reason: "", message: "", emitted_secs: emitted, dropped_count: drop, next_after_sec: next_fut }
+end
+
+# ---------------------------------------------------------------------------
+# Section 3: Dispatch Fairness & Retry Backoff
+# ---------------------------------------------------------------------------
+
+export pure fn next_retry_at(
+    now_sec: Int64,
+    now_nsec: Int64,
+    has_deadline: Bool,
+    dead_sec: Int64,
+    dead_nsec: Int64,
+    retry_idx: Int64,
+    custom_delays: Seq<Int64, 0, 32>
+) -> (Bool, Int64, Int64)
+    if retry_idx < 0i64 then
+        return (false, 0i64, 0i64)
+    end
+    let nd: UInt64 = custom_delays.len()
+    let delay_s: Int64 = if nd == 0u64 then
+        if retry_idx == 0i64 then 1i64 else if retry_idx == 1i64 then 2i64 else 4i64 end end
+    else
+        let idx: UInt64 = if (retry_idx as UInt64) >= nd then nd - 1u64 else (retry_idx as UInt64) end
+        custom_delays.get(idx).unwrap_or(0i64)
+    end
+    if delay_s <= 0i64 then
+        return (false, 0i64, 0i64)
+    end
+    let next_sec: Int64 = now_sec + delay_s
+    if has_deadline && (next_sec > dead_sec || (next_sec == dead_sec && now_nsec >= dead_nsec)) then
+        return (false, 0i64, 0i64)
+    end
+    (true, next_sec, now_nsec)
+end
+
+pure fn cmp_effect_ns_first(a: EffectSortItem, b: EffectSortItem) -> Int8
+    let cn: Int8 = cmp_s256(a.namespace, b.namespace)
+    if cn != 0i8 then
+        return cn
+    end
+    if a.not_before_sec != b.not_before_sec then
+        if a.not_before_sec < b.not_before_sec then
+            return -1i8
+        end
+        return 1i8
+    end
+    if a.not_before_nsec != b.not_before_nsec then
+        if a.not_before_nsec < b.not_before_nsec then
+            return -1i8
+        end
+        return 1i8
+    end
+    cmp_s256(a.effect_key, b.effect_key)
+end
+
+export pure fn compare_effect_due(a: EffectSortItem, b: EffectSortItem) -> Int8
+    cmp_effect_ns_first(a, b)
+end
+
+export pure fn next_rr_namespace_idx(sorted_ns: Seq<Utf8<0, 256>, 0, 4097>, last_ns: Utf8<0, 256>) -> UInt64
+    let nns: UInt64 = sorted_ns.len()
+    if last_ns.byte_len() == 0u64 then
+        return 0u64
+    end
+    repeat max_iters 4098 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= nns then
+            break 0u64
+        end
+        if cmp_s256(sorted_ns.get(ci).unwrap_or(""), last_ns) > 0i8 then
+            break ci
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_rr_tagged(a: RRTagged, b: RRTagged) -> Int8
+    if a.round != b.round then
+        if a.round < b.round then
+            return -1i8
+        end
+        return 1i8
+    end
+    if a.ns_rank != b.ns_rank then
+        if a.ns_rank < b.ns_rank then
+            return -1i8
+        end
+        return 1i8
+    end
+    0i8
+end
+
+export pure fn order_fair_round_robin(items: Seq<EffectSortItem, 0, 4096>, last_ns: Utf8<0, 256>) -> Seq<Int64, 0, 4096>
+    let n: UInt64 = items.len()
+    if n == 0u64 then
+        return []
+    end
+    let empty_eff: EffectSortItem = EffectSortItem { orig_idx: 0i64, namespace: "", not_before_sec: 0i64, not_before_nsec: 0i64, effect_key: "" }
+    if n == 1u64 then
+        return [items.get(0u64).unwrap_or(empty_eff).orig_idx]
+    end
+    let sorted_ns: Seq<EffectSortItem, 0, 4096> = items.sort(cmp_effect_ns_first)
+    let init_ns: Seq<Utf8<0, 256>, 0, 4096> = []
+    let uniq_ns: Seq<Utf8<0, 256>, 0, 4096> = repeat max_iters 4097 with i: UInt64 = 0u64, prev: Utf8<0, 256> = "", acc: Seq<Utf8<0, 256>, 0, 4096> = init_ns
+        let ci: UInt64 = i
+        let cprev: Utf8<0, 256> = prev
+        let cacc: Seq<Utf8<0, 256>, 0, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        let ns: Utf8<0, 256> = sorted_ns.get(ci).unwrap_or(empty_eff).namespace
+        if ci == 0u64 || !str_eq(ns, cprev) then
+            continue(ci + 1u64, ns, append_s256_4096(cacc, ns))
+        else
+            continue(ci + 1u64, cprev, cacc)
+        end
+    end
+    let nns: UInt64 = uniq_ns.len()
+    let start_idx: UInt64 = if last_ns.byte_len() > 0u64 then
+        repeat max_iters 4097 with i: UInt64 = 0u64
+            let ci: UInt64 = i
+            if ci >= nns then
+                break 0u64
+            end
+            if cmp_s256(uniq_ns.get(ci).unwrap_or(""), last_ns) > 0i8 then
+                break ci
+            end
+            continue(ci + 1u64)
+        end
+    else
+        0u64
+    end
+    let init_rr: Seq<RRTagged, 0, 4096> = []
+    let tagged: Seq<RRTagged, 0, 4096> = repeat max_iters 4097 with i: UInt64 = 0u64, ns_idx: UInt64 = 0u64, slot: UInt64 = 0u64, prev: Utf8<0, 256> = "", acc: Seq<RRTagged, 0, 4096> = init_rr
+        let ci: UInt64 = i
+        let cni: UInt64 = ns_idx
+        let csl: UInt64 = slot
+        let cprev: Utf8<0, 256> = prev
+        let cacc: Seq<RRTagged, 0, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        let it: EffectSortItem = sorted_ns.get(ci).unwrap_or(empty_eff)
+        let same_ns: Bool = ci == 0u64 || str_eq(it.namespace, cprev)
+        let next_ni: UInt64 = if same_ns then cni else cni + 1u64 end
+        let cur_sl: UInt64 = if same_ns then csl else 0u64 end
+        let rank: UInt64 = (next_ni + nns - start_idx) % nns
+        let tag: RRTagged = RRTagged { round: cur_sl, ns_rank: rank, orig_idx: it.orig_idx }
+        continue(ci + 1u64, next_ni, cur_sl + 1u64, it.namespace, append_rr_4096(cacc, tag))
+    end
+    let ordered: Seq<RRTagged, 0, 4096> = tagged.sort(cmp_rr_tagged)
+    let init_out: Seq<Int64, 0, 4096> = []
+    repeat max_iters 4097 with i: UInt64 = 0u64, out: Seq<Int64, 0, 4096> = init_out
+        let ci: UInt64 = i
+        let cout: Seq<Int64, 0, 4096> = out
+        if ci >= n then
+            break cout
+        end
+        let t: RRTagged = ordered.get(ci).unwrap_or(RRTagged { round: 0u64, ns_rank: 0u64, orig_idx: 0i64 })
+        continue(ci + 1u64, append_i64_4096(cout, t.orig_idx))
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Section 4: Fail-Closed Capability Matrix Authz & Policy Narrowing
+# ---------------------------------------------------------------------------
+
+export pure fn valid_capability(c: Utf8<0, 64>) -> Bool
+    str_eq(c, "publish") || str_eq(c, "subscribe") || str_eq(c, "start") || str_eq(c, "read_evidence") || str_eq(c, "mutate_claim") || str_eq(c, "administer") || str_eq(c, "redrive")
+end
+
+export pure fn is_reserved_source(src: Utf8<0, 128>) -> Bool
+    let exact: Bool = str_eq(src, "eventum") || str_eq(src, "eventum.authority") || str_eq(src, "eventum.timer") || str_eq(src, "vestigium") || str_eq(src, "vestigium.reconciler") || str_eq(src, "workflow") || str_eq(src, "effect") || str_eq(src, "timer")
+    if exact then
+        return true
+    end
+    src.starts_with("eventum.") || src.starts_with("vestigium.") || src.starts_with("workflow.") || src.starts_with("effect.") || src.starts_with("timer.")
+end
+
+pure fn is_reserved_topic(topic: Utf8<0, 128>) -> Bool
+    str_eq(topic, "admission.deferred") || topic.starts_with("eventum.") || topic.starts_with("vestigium.") || topic.starts_with("workflow.") || topic.starts_with("effect.") || topic.starts_with("timer.")
+end
+
+pure fn sort_unique_caps(xs: Seq<Utf8<0, 64>, 0, 32>) -> Seq<Utf8<0, 64>, 0, 32>
+    let n: UInt64 = xs.len()
+    if n == 0u64 then
+        return []
+    end
+    let s: Seq<Utf8<0, 64>, 0, 32> = xs.sort(cmp_s64)
+    let init_o: Seq<Utf8<0, 64>, 0, 32> = []
+    repeat max_iters 33 with i: UInt64 = 0u64, acc: Seq<Utf8<0, 64>, 0, 32> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<Utf8<0, 64>, 0, 32> = acc
+        if ci >= n then
+            break cacc
+        end
+        let v: Utf8<0, 64> = s.get(ci).unwrap_or("")
+        let add: Bool = ci == 0u64 || !str_eq(v, s.get(ci - 1u64).unwrap_or(""))
+        if add then
+            continue(ci + 1u64, append_s64_32(cacc, v))
+        else
+            continue(ci + 1u64, cacc)
+        end
+    end
+end
+
+pure fn sort_unique_s128(xs: Seq<Utf8<0, 128>, 0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let n: UInt64 = xs.len()
+    if n == 0u64 then
+        return []
+    end
+    let s: Seq<Utf8<0, 128>, 0, 128> = xs.sort(cmp_s128)
+    let init_o: Seq<Utf8<0, 128>, 0, 128> = []
+    repeat max_iters 129 with i: UInt64 = 0u64, acc: Seq<Utf8<0, 128>, 0, 128> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<Utf8<0, 128>, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let v: Utf8<0, 128> = s.get(ci).unwrap_or("")
+        let add: Bool = ci == 0u64 || !str_eq(v, s.get(ci - 1u64).unwrap_or(""))
+        if add then
+            continue(ci + 1u64, append_s128_128(cacc, v))
+        else
+            continue(ci + 1u64, cacc)
+        end
+    end
+end
+
+export pure fn normalize_authz_policy(grants: Seq<GrantItem, 0, 128>) -> Seq<GrantItem, 0, 128>
+    let n: UInt64 = grants.len()
+    let init_o: Seq<GrantItem, 0, 128> = []
+    let norm: Seq<GrantItem, 0, 128> = repeat max_iters 129 with i: UInt64 = 0u64, acc: Seq<GrantItem, 0, 128> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<GrantItem, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let g: GrantItem = grants.get(ci).unwrap_or(GrantItem { principal: "", capabilities: [], namespaces: [], sources: [], topics: [], targets: [], graphs: [], audiences: [], is_internal: false })
+        let ng: GrantItem = GrantItem {
+            principal: g.principal,
+            capabilities: sort_unique_caps(g.capabilities),
+            namespaces: sort_unique_s128(g.namespaces),
+            sources: sort_unique_s128(g.sources),
+            topics: sort_unique_s128(g.topics),
+            targets: sort_unique_s128(g.targets),
+            graphs: sort_unique_s128(g.graphs),
+            audiences: sort_unique_s128(g.audiences),
+            is_internal: g.is_internal
+        }
+        continue(ci + 1u64, append_grant_128(cacc, ng))
+    end
+    norm.sort(cmp_grant)
+end
+
+pure fn all_valid_ids(xs: Seq<Utf8<0, 128>, 0, 128>) -> Bool
+    let n: UInt64 = xs.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        if !is_valid_id(xs.get(ci).unwrap_or("")) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn all_valid_topics(xs: Seq<Utf8<0, 128>, 0, 128>) -> Bool
+    let n: UInt64 = xs.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        if !is_valid_topic(xs.get(ci).unwrap_or("")) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn validate_authz_policy(grants: Seq<GrantItem, 0, 128>) -> AuthzErr
+    let n: UInt64 = grants.len()
+    let init_s: Set<Utf8<0, 128>, 256> = set_new<Utf8<0, 128>, 256>()
+    let res: (AuthzErr, Set<Utf8<0, 128>, 256>) = repeat max_iters 129 with i: UInt64 = 0u64, seen: Set<Utf8<0, 128>, 256> = init_s
+        let ci: UInt64 = i
+        let cseen: Set<Utf8<0, 128>, 256> = seen
+        if ci >= n then
+            break (ok_a(), cseen)
+        end
+        let g: GrantItem = grants.get(ci).unwrap_or(GrantItem { principal: "", capabilities: [], namespaces: [], sources: [], topics: [], targets: [], graphs: [], audiences: [], is_internal: false })
+        if !is_valid_id(g.principal) then
+            break (err_a("invalid", "invalid_id", "invalid principal id"), cseen)
+        end
+        if cseen.has(g.principal) then
+            break (err_a("invalid", "duplicate_key", concat_256("duplicate principal ", g.principal)), cseen)
+        end
+        let nc: UInt64 = g.capabilities.len()
+        let caps_ok: Bool = repeat max_iters 33 with j: UInt64 = 0u64
+            let cj: UInt64 = j
+            if cj >= nc then
+                break true
+            end
+            if !valid_capability(g.capabilities.get(cj).unwrap_or("")) then
+                break false
+            end
+            continue(cj + 1u64)
+        end
+        if !caps_ok then
+            break (err_a("invalid", "invalid_id", "invalid capability"), cseen)
+        end
+        if !all_valid_ids(g.namespaces) || !all_valid_ids(g.sources) || !all_valid_ids(g.targets) || !all_valid_ids(g.graphs) || !all_valid_ids(g.audiences) then
+            break (err_a("invalid", "invalid_id", "invalid identifier in grant allowlist"), cseen)
+        end
+        if !all_valid_topics(g.topics) then
+            break (err_a("invalid", "invalid_topic", "invalid topic in grant allowlist"), cseen)
+        end
+        continue(ci + 1u64, set_add_128(cseen, g.principal))
+    end
+    res.0
+end
+
+pure fn seq_has_64(xs: Seq<Utf8<0, 64>, 0, 32>, target: Utf8<0, 64>) -> Bool
+    let n: UInt64 = xs.len()
+    repeat max_iters 33 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        if str_eq(xs.get(ci).unwrap_or(""), target) then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn seq_has_128(xs: Seq<Utf8<0, 128>, 0, 128>, target: Utf8<0, 128>) -> Bool
+    let n: UInt64 = xs.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        if str_eq(xs.get(ci).unwrap_or(""), target) then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn is_subset_128(sub: Seq<Utf8<0, 128>, 0, 128>, sup: Seq<Utf8<0, 128>, 0, 128>) -> Bool
+    let n: UInt64 = sub.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        if !seq_has_128(sup, sub.get(ci).unwrap_or("")) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn find_grant(grants: Seq<GrantItem, 0, 128>, principal: Utf8<0, 128>) -> (Bool, GrantItem)
+    let n: UInt64 = grants.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break (false, GrantItem { principal: "", capabilities: [], namespaces: [], sources: [], topics: [], targets: [], graphs: [], audiences: [], is_internal: false })
+        end
+        let g: GrantItem = grants.get(ci).unwrap_or(GrantItem { principal: "", capabilities: [], namespaces: [], sources: [], topics: [], targets: [], graphs: [], audiences: [], is_internal: false })
+        if str_eq(g.principal, principal) then
+            break (true, g)
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn narrow_authz_policy(base: Seq<GrantItem, 0, 128>, overlay: Seq<GrantItem, 0, 128>) -> NarrowOut
+    let vb: AuthzErr = validate_authz_policy(base)
+    if !vb.ok then
+        return NarrowOut { ok: false, kind: vb.kind, reason: vb.reason, message: vb.message, grants: [] }
+    end
+    let vo: AuthzErr = validate_authz_policy(overlay)
+    if !vo.ok then
+        return NarrowOut { ok: false, kind: vo.kind, reason: vo.reason, message: vo.message, grants: [] }
+    end
+    let no: UInt64 = overlay.len()
+    let chk: AuthzErr = repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= no then
+            break ok_a()
+        end
+        let og: GrantItem = overlay.get(ci).unwrap_or(GrantItem { principal: "", capabilities: [], namespaces: [], sources: [], topics: [], targets: [], graphs: [], audiences: [], is_internal: false })
+        let bg: (Bool, GrantItem) = find_grant(base, og.principal)
+        if !bg.0 then
+            break err_a("denied", "policy_widening", concat_256("overlay introduces ungranted principal ", og.principal))
+        end
+        if og.is_internal && !bg.1.is_internal then
+            break err_a("denied", "policy_widening", concat_256("overlay widens internal authority privilege for ", og.principal))
+        end
+        let ncaps: UInt64 = og.capabilities.len()
+        let cap_sub: Bool = repeat max_iters 33 with j: UInt64 = 0u64
+            let cj: UInt64 = j
+            if cj >= ncaps then
+                break true
+            end
+            if !seq_has_64(bg.1.capabilities, og.capabilities.get(cj).unwrap_or("")) then
+                break false
+            end
+            continue(cj + 1u64)
+        end
+        if !cap_sub then
+            break err_a("denied", "policy_widening", concat_256("overlay widens capability for ", og.principal))
+        end
+        if !is_subset_128(og.namespaces, bg.1.namespaces) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens namespace for ", og.principal))
+        end
+        if !is_subset_128(og.sources, bg.1.sources) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens source for ", og.principal))
+        end
+        if !is_subset_128(og.topics, bg.1.topics) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens topic for ", og.principal))
+        end
+        if !is_subset_128(og.targets, bg.1.targets) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens target for ", og.principal))
+        end
+        if !is_subset_128(og.graphs, bg.1.graphs) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens graph for ", og.principal))
+        end
+        if !is_subset_128(og.audiences, bg.1.audiences) then
+            break err_a("denied", "policy_widening", concat_256("overlay widens audience for ", og.principal))
+        end
+        continue(ci + 1u64)
+    end
+    if !chk.ok then
+        return NarrowOut { ok: false, kind: chk.kind, reason: chk.reason, message: chk.message, grants: [] }
+    end
+    NarrowOut { ok: true, kind: "", reason: "", message: "", grants: normalize_authz_policy(overlay) }
+end
+
+export pure fn authorize_request(grants: Seq<GrantItem, 0, 128>, policy_digest: Utf8<0, 128>, req: AuthzReqIn) -> AuthzErr
+    if req.principal.byte_len() == 0u64 || req.capability.byte_len() == 0u64 || req.namespace.byte_len() == 0u64 then
+        return err_a("denied", "unauthorized", "principal, capability, and namespace are required")
+    end
+    if !is_valid_id(req.principal) then
+        return err_a("denied", "unauthorized", "invalid principal identifier")
+    end
+    if !is_valid_id(req.namespace) then
+        return err_a("denied", "namespace_denied", "invalid namespace identifier")
+    end
+    let fg: (Bool, GrantItem) = find_grant(grants, req.principal)
+    if !fg.0 then
+        return err_a("denied", "unauthorized", concat_256("unknown principal ", req.principal))
+    end
+    let g: GrantItem = fg.1
+    if !seq_has_64(g.capabilities, req.capability) then
+        return err_a("denied", "unauthorized", concat_256("principal lacks capability ", req.capability))
+    end
+    if !seq_has_128(g.namespaces, req.namespace) then
+        return err_a("denied", "namespace_denied", concat_256("principal denied namespace ", req.namespace))
+    end
+    if req.policy_digest.byte_len() > 0u64 && !str_eq(req.policy_digest, policy_digest) then
+        return err_a("conflict", "stale_epoch", "authorization policy digest mismatch")
+    end
+    if str_eq(req.capability, "publish") then
+        if req.source.byte_len() == 0u64 || !is_valid_id(req.source) then
+            return err_a("denied", "source_denied", "publish requires valid source alias")
+        end
+        if is_reserved_source(req.source) && !(g.is_internal && req.internal) then
+            return err_a("denied", "source_denied", concat_256("forged reserved internal source ", req.source))
+        end
+        if req.topic.byte_len() == 0u64 || !is_valid_topic(req.topic) then
+            return err_a("denied", "topic_denied", "publish requires valid topic")
+        end
+        if is_reserved_topic(req.topic) && !(g.is_internal && req.internal) then
+            return err_a("denied", "reserved_topic", concat_256("external caller cannot publish reserved topic ", req.topic))
+        end
+        if req.internal && !g.is_internal then
+            return err_a("denied", "unauthorized", "non-internal principal cannot assert internal authority")
+        end
+        if !seq_has_128(g.sources, req.source) then
+            return err_a("denied", "source_denied", concat_256("principal denied source ", req.source))
+        end
+        if !seq_has_128(g.topics, req.topic) then
+            return err_a("denied", "topic_denied", concat_256("principal denied topic ", req.topic))
+        end
+    else
+        if str_eq(req.capability, "subscribe") then
+            if req.internal && !g.is_internal then
+                return err_a("denied", "unauthorized", "non-internal principal cannot assert internal authority")
+            end
+            if req.topic.byte_len() == 0u64 || !is_valid_topic(req.topic) then
+                return err_a("denied", "topic_denied", "subscribe requires valid topic")
+            end
+            if !seq_has_128(g.topics, req.topic) then
+                return err_a("denied", "topic_denied", concat_256("principal cannot subscribe to topic ", req.topic))
+            end
+            if req.source.byte_len() > 0u64 && (!is_valid_id(req.source) || !seq_has_128(g.sources, req.source)) then
+                return err_a("denied", "source_denied", "principal cannot subscribe to source")
+            end
+        else
+            if str_eq(req.capability, "start") then
+                if req.target_id.byte_len() == 0u64 || !is_valid_id(req.target_id) || !seq_has_128(g.targets, req.target_id) then
+                    return err_a("denied", "target_denied", concat_256("principal denied target ", req.target_id))
+                end
+            else
+                if str_eq(req.capability, "read_evidence") || str_eq(req.capability, "mutate_claim") then
+                    if req.graph_id.byte_len() == 0u64 || !is_valid_id(req.graph_id) || !seq_has_128(g.graphs, req.graph_id) then
+                        return err_a("denied", "graph_denied", concat_256("principal denied graph ", req.graph_id))
+                    end
+                else
+                    if !str_eq(req.capability, "administer") && !str_eq(req.capability, "redrive") then
+                        return err_a("denied", "unauthorized", concat_256("unknown capability ", req.capability))
+                    end
+                end
+            end
+        end
+    end
+    if req.audience.byte_len() > 0u64 && !seq_has_128(g.audiences, req.audience) then
+        return err_a("denied", "audience_mismatch", concat_256("principal denied audience ", req.audience))
+    end
+    ok_a()
+end
+
+export pure fn check_depth(depth: Int64, max_depth: Int64) -> AuthzErr
+    let lim: Int64 = if max_depth <= 0i64 then 16i64 else max_depth end
+    if depth < 0i64 || depth > lim then
+        return err_a("denied", "depth_exceeded", "causation depth exceeds limit")
+    end
+    ok_a()
+end
+
+export pure fn validate_ref_audience(ref_str: Utf8<0, 256>, ref_utf8_ok: Bool, digest_ok: Bool, ref_aud: Utf8<0, 128>, expected_aud: Utf8<0, 128>) -> AuthzErr
+    if !ref_utf8_ok then
+        return err_a("invalid", "invalid_utf8", "artifact reference contains invalid UTF-8")
+    end
+    let n: UInt64 = ref_str.byte_len()
+    if ref_str.trim().byte_len() == 0u64 || n > 256u64 then
+        return err_a("invalid", "invalid_id", "artifact reference must be 1..256 chars")
+    end
+    if ref_str.starts_with("/") || ref_str.contains("\\") || ref_str.contains("..") then
+        return err_a("invalid", "invalid_id", "artifact reference contains disallowed path traversal or host path")
+    end
+    let ctrl_ok: Bool = repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        let b: UInt8 = ref_str.byte_at(ci).unwrap_or(0u8)
+        if b < 32u8 || b == 127u8 then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+    if !ctrl_ok then
+        return err_a("invalid", "invalid_id", "artifact reference contains control character")
+    end
+    if !digest_ok then
+        return err_a("invalid", "invalid_id", "artifact reference digest invalid")
+    end
+    if expected_aud.byte_len() == 0u64 || !str_eq(ref_aud, expected_aud) then
+        return err_a("denied", "audience_mismatch", "artifact reference audience does not match expected")
+    end
+    ok_a()
+end
+
+# ---------------------------------------------------------------------------
+# Spec Helpers
+# ---------------------------------------------------------------------------
+
+export pure fn spec_cron_feb29_count() -> Int64
+    let cs: CronSpec = parse_cron("0 0 29 2 *")
+    if !cs.ok then
+        return -1i64
+    end
+    # 2024-01-01 to 2028-12-31 contains 2024-02-29 and 2028-02-29 -> 2
+    cron_count_between(cs, unix_from_ymdhms(2024i64, 1i64, 1i64, 0i64, 0i64), 0i64, unix_from_ymdhms(2028i64, 12i64, 31i64, 23i64, 59i64))
+end
+
+export pure fn spec_cron_reject_both_days() -> Bool
+    !parse_cron("0 0 15 * 1").ok
+end
+
+export pure fn spec_misfire_catchup_count() -> Int64
+    let cs: CronSpec = parse_cron("*/5 * * * *")
+    let t0: Int64 = unix_from_ymdhms(2026i64, 1i64, 1i64, 0i64, 0i64)
+    let t1: Int64 = unix_from_ymdhms(2026i64, 1i64, 1i64, 0i64, 25i64)
+    let p: MisfirePlanOut = plan_cron_misfire(cs, t0, 0i64, t1, 0i64, "catch_up", 3i64)
+    if !p.ok || p.dropped_count != 3i64 then
+        return -1i64
+    end
+    p.emitted_secs.len() as Int64
+end
+
+export pure fn spec_rr_order_ok() -> Bool
+    let items: Seq<EffectSortItem, 0, 4096> = [
+        EffectSortItem { orig_idx: 0i64, namespace: "a", not_before_sec: 10i64, not_before_nsec: 0i64, effect_key: "k1" },
+        EffectSortItem { orig_idx: 1i64, namespace: "a", not_before_sec: 20i64, not_before_nsec: 0i64, effect_key: "k2" },
+        EffectSortItem { orig_idx: 2i64, namespace: "b", not_before_sec: 15i64, not_before_nsec: 0i64, effect_key: "k3" }
+    ]
+    let ord: Seq<Int64, 0, 4096> = order_fair_round_robin(items, "a")
+    ord.len() == 3u64 && ord.get(0u64).unwrap_or(-1i64) == 2i64 && ord.get(1u64).unwrap_or(-1i64) == 0i64 && ord.get(2u64).unwrap_or(-1i64) == 1i64
+end
+
+export pure fn spec_authz_denies_forged_reserved() -> Bool
+    let g: GrantItem = GrantItem { principal: "ext", capabilities: ["publish"], namespaces: ["ns1"], sources: ["eventum.authority"], topics: ["workflow.started"], targets: [], graphs: [], audiences: [], is_internal: false }
+    let req: AuthzReqIn = AuthzReqIn { principal: "ext", capability: "publish", namespace: "ns1", source: "eventum.authority", topic: "workflow.started", target_id: "", graph_id: "", audience: "", policy_digest: "", internal: false }
+    let r: AuthzErr = authorize_request([g], "dig", req)
+    !r.ok && str_eq(r.reason, "source_denied")
+end
+
+export pure fn is_disallowed_match_key(k: Utf8<0, 256>) -> Bool
+    k.contains(".") || k.contains("[") || k.contains("]") || k.contains("*") || k.contains("?") || k.contains("\\")
+end
+
+export pure fn is_wildcard_topic(t: Utf8<0, 256>) -> Bool
+    t.contains("*") || t.contains("?") || t.contains("[") || t.contains("\\")
+end
+
+export pure fn seq_ranges_overlap(a_start: UInt64, a_end: UInt64, b_start: UInt64, b_end: UInt64) -> Bool
+    let a_before_b: Bool = a_end != 0u64 && a_end <= b_start
+    let b_before_a: Bool = b_end != 0u64 && b_end <= a_start
+    !a_before_b && !b_before_a
+end
+
+export pure fn matches_event_header(
+    disabled: Bool,
+    active_from: UInt64,
+    retired_at: UInt64,
+    rec_seq: UInt64,
+    ev_ns: Utf8<0, 256>,
+    sub_ns: Utf8<0, 256>,
+    ev_src: Utf8<0, 256>,
+    sub_src: Utf8<0, 256>,
+    ev_type: Utf8<0, 256>,
+    sub_type: Utf8<0, 256>
+) -> Bool
+    if disabled then
+        return false
+    end
+    if active_from > 0u64 && rec_seq < active_from then
+        return false
+    end
+    if retired_at > 0u64 && rec_seq >= retired_at then
+        return false
+    end
+    str_eq(ev_ns, sub_ns) && str_eq(ev_src, sub_src) && str_eq(ev_type, sub_type)
+end
+
+export pure fn check_immutable_sub_fields(
+    ex_def: Utf8<0, 256>, cand_def: Utf8<0, 256>,
+    ex_src: Utf8<0, 256>, cand_src: Utf8<0, 256>,
+    ex_top: Utf8<0, 256>, cand_top: Utf8<0, 256>,
+    check_active: Bool, ex_active: UInt64, cand_active: UInt64,
+    ex_match: Utf8<0, 4096>, cand_match: Utf8<0, 4096>
+) -> Utf8<0, 64>
+    if !str_eq(ex_def, cand_def) || !str_eq(ex_src, cand_src) || !str_eq(ex_top, cand_top) then
+        return "fields_changed"
+    end
+    if check_active && ex_active != cand_active then
+        return "active_from_changed"
+    end
+    if !str_eq(ex_match, cand_match) then
+        return "match_changed"
+    end
+    ""
+end
+
+export pure fn is_valid_timer_kind(k: Utf8<0, 64>) -> Bool
+    str_eq(k, "schedule") || str_eq(k, "workflow_deadline") || str_eq(k, "step_deadline") || str_eq(k, "guard_deadline") || str_eq(k, "retry") || str_eq(k, "claim_expiry") || str_eq(k, "safety_sweep")
+end
+
+export pure fn validate_arm_schedule_fields(
+    has_store: Bool,
+    version: UInt64,
+    zone: Utf8<0, 64>,
+    has_cron: Bool,
+    has_at: Bool,
+    misfire: Utf8<0, 64>,
+    catch_up_limit: Int64
+) -> AuthzErr
+    if !has_store then
+        return err_a("invalid", "invalid_id", "scheduler store must not be nil")
+    end
+    if version == 0u64 then
+        return err_a("invalid", "invalid_registry", "schedule version must be >= 1")
+    end
+    if !str_eq(zone, "UTC") then
+        return err_a("invalid", "invalid_cron", concat_256("schedule zone must be UTC, got ", zone))
+    end
+    if has_cron == has_at then
+        return err_a("invalid", "invalid_cron", "schedule must set exactly one of cron or at")
+    end
+    if !has_cron && (misfire.byte_len() > 0u64 || catch_up_limit != 0i64) then
+        return err_a("invalid", "invalid_cron", "one-shot schedule must not set misfire or catch_up_limit")
+    end
+    ok_a()
+end
+
+export pure fn validate_arm_oneshot_fields(
+    has_store: Bool,
+    kind: Utf8<0, 64>,
+    owner_empty: Bool,
+    due_zero: Bool
+) -> AuthzErr
+    if !has_store then
+        return err_a("invalid", "invalid_id", "scheduler store must not be nil")
+    end
+    if !is_valid_timer_kind(kind) || str_eq(kind, "schedule") then
+        return err_a("invalid", "invalid_id", concat_256("ArmOneShot requires non-schedule TimerKind, got ", kind))
+    end
+    if owner_empty then
+        return err_a("invalid", "invalid_id", "timer owner_key must not be empty")
+    end
+    if due_zero then
+        return err_a("invalid", "invalid_timestamp", "timer due_at must be non-zero")
+    end
+    ok_a()
+end
+
+export pure fn spec_depth_check(d: Int64) -> Bool
+    let r: AuthzErr = check_depth(d, 16i64)
+    if d >= 0i64 && d <= 16i64 then r.ok else !r.ok end
+end
+
+export pure fn is_late_or_stale_reason(reason: Utf8<0, 64>) -> Bool
+    str_eq(reason, "late_after_terminal") || str_eq(reason, "stale_epoch")
+end
+
+export pure fn default_terminal_effect_reason(status: Utf8<0, 32>, obs_reason: Utf8<0, 64>) -> Utf8<0, 64>
+    if obs_reason.byte_len() > 0u64 then
+        return obs_reason
+    end
+    if str_eq(status, "rejected") then
+        return "rejected"
+    end
+    if str_eq(status, "cancelled") then
+        return "cancelled"
+    end
+    "failed"
+end
+
+export record ResolveUnknownIn
+    rec_terminal: Bool
+    rec_status: Utf8<0, 32>
+    target_status: Utf8<0, 32>
+    has_ev: Bool
+    ev_verified: Bool
+    ev_level: Utf8<0, 32>
+    has_receipt_ref: Bool
+    keys_match: Bool
+    handle_match: Bool
+    policy_match: Bool
+    has_completed_at: Bool
+    valid_out_digest: Bool
+end
+
+export pure fn validate_resolve_unknown(in: ResolveUnknownIn) -> AuthzErr
+    if in.rec_terminal then
+        return err_a("conflict", "late_after_terminal", concat_256("effect is already in immutable terminal state ", in.rec_status))
+    end
+    if !str_eq(in.rec_status, "unknown") then
+        return err_a("conflict", "invalid_transition", concat_256("ResolveUnknown applies only to unknown effects, got status ", in.rec_status))
+    end
+    if str_eq(in.target_status, "accepted") then
+        if !in.has_ev || !in.ev_verified || !str_eq(in.ev_level, "accepted") || !in.has_receipt_ref then
+            return err_a("denied", "proof_missing", "cannot resolve unknown effect to accepted without trusted verified evidence")
+        end
+        if !in.keys_match || !in.handle_match || !in.policy_match then
+            return err_a("denied", "receipt_mismatch", "operator resolution evidence pin mismatch")
+        end
+        if !in.has_completed_at then
+            return err_a("invalid", "invalid_timestamp", "operator resolution evidence requires non-zero completed_at")
+        end
+        if !in.valid_out_digest then
+            return err_a("invalid", "invalid_id", "invalid operator resolution output_digest")
+        end
+        return ok_a()
+    end
+    if str_eq(in.target_status, "failed") || str_eq(in.target_status, "cancelled") || str_eq(in.target_status, "rejected") then
+        return ok_a()
+    end
+    err_a("invalid", "invalid_transition", concat_256("unsupported resolution target_status ", in.target_status))
+end
+
+export pure fn validate_verified_evidence(
+    ev_verified: Bool,
+    req_level: Utf8<0, 32>,
+    ev_level: Utf8<0, 32>,
+    pins_match: Bool,
+    policy_match: Bool,
+    valid_digest: Bool
+) -> AuthzErr
+    if !ev_verified then
+        return err_a("denied", "proof_invalid", "executor evidence not verified")
+    end
+    if str_eq(req_level, "accepted") && !str_eq(ev_level, "accepted") then
+        return err_a("denied", "verify_level_insufficient", concat_256("evidence level insufficient: ", ev_level))
+    end
+    if !pins_match then
+        return err_a("denied", "receipt_mismatch", "verified evidence identity pin mismatch")
+    end
+    if !policy_match then
+        return err_a("denied", "receipt_mismatch", "verified evidence policy digest mismatch")
+    end
+    if str_eq(req_level, "accepted") && !valid_digest then
+        return err_a("denied", "proof_invalid", "invalid evidence output digest")
+    end
+    ok_a()
+end
+
+export pure fn validate_target_guard_caps(
+    target_id: Utf8<0, 256>,
+    effect_mode: Utf8<0, 64>,
+    effect_valid: Bool,
+    verify: Utf8<0, 64>,
+    verify_valid: Bool,
+    needs_precond: Bool,
+    require_target_id: Bool,
+    has_provider: Bool,
+    has_caps: Bool,
+    supports_precond: Bool,
+    supports_verify: Bool,
+    adapter: Utf8<0, 128>
+) -> AuthzErr
+    if effect_mode.byte_len() > 0u64 && !effect_valid then
+        return err_a("invalid", "invalid_registry", concat_256(target_id, " has invalid effect_mode"))
+    end
+    if verify.byte_len() > 0u64 && !verify_valid then
+        return err_a("invalid", "invalid_registry", concat_256(target_id, " has invalid verify level"))
+    end
+    if needs_precond && !has_provider then
+        return err_a("unsupported", "precondition_required", concat_256(target_id, " requires precondition capability check (provider not configured)"))
+    end
+    if needs_precond && require_target_id && target_id.byte_len() == 0u64 then
+        return err_a("unsupported", "precondition_required", "irreversible target binding requires non-empty target ID to verify precondition")
+    end
+    if needs_precond && (!has_caps || !supports_precond) then
+        return err_a("unsupported", "precondition_required", concat_256(target_id, concat_256(" requires destination commit precondition unsupported by adapter ", adapter)))
+    end
+    if has_caps && verify.byte_len() > 0u64 && !supports_verify then
+        return err_a("unsupported", "capability_missing", concat_256(target_id, concat_256(" requires unsupported verify level on adapter ", adapter)))
+    end
+    ok_a()
+end
+
+export pure fn validate_guard_spec_policy(
+    step_id: Utf8<0, 256>,
+    claims_count: Int64,
+    on_stale_valid: Bool,
+    wait_deadline_s: Int64,
+    max_wait_s: Int64
+) -> AuthzErr
+    if claims_count <= 0i64 then
+        return err_a("invalid", "invalid_registry", "requires_fresh guard must list at least one claim")
+    end
+    if !on_stale_valid then
+        return err_a("invalid", "invalid_registry", "invalid guard on_stale policy")
+    end
+    if wait_deadline_s < 0i64 then
+        return err_a("invalid", "invalid_duration", "guard wait_deadline_s must be >= 0")
+    end
+    if max_wait_s > 0i64 && wait_deadline_s > max_wait_s then
+        return err_a("invalid", "invalid_duration", concat_256(step_id, " wait_deadline_s exceeds cap"))
+    end
+    ok_a()
+end
+
+export pure fn validate_snapshot_health(
+    graph_id: Utf8<0, 256>,
+    adapter: Utf8<0, 128>,
+    read_only_plan: Bool,
+    require_rev: Bool,
+    has_rev: Bool,
+    expected_epoch: UInt64,
+    obs_epoch: UInt64
+) -> AuthzErr
+    if !read_only_plan then
+        return err_a("unsupported", "capability_missing", concat_256(graph_id, concat_256(" lacks read_only_plan on adapter ", adapter)))
+    end
+    if require_rev && !has_rev then
+        return err_a("unsupported", "capability_missing", concat_256(graph_id, concat_256(" requires revocation unsupported on adapter ", adapter)))
+    end
+    if expected_epoch > 0u64 && obs_epoch > 0u64 && obs_epoch != expected_epoch then
+        return err_a("conflict", "graph_rollback", concat_256(graph_id, " epoch mismatch against observed snapshot"))
+    end
+    ok_a()
+end
+
+export pure fn spec_timers_b5_ok() -> Bool
+    let c1: Bool = is_valid_timer_kind("retry") && !is_valid_timer_kind("unknown")
+    let c2: Bool = validate_arm_schedule_fields(true, 1u64, "UTC", true, false, "", 0i64).ok
+    let c3: Bool = !validate_arm_schedule_fields(true, 1u64, "UTC", false, true, "skip", 0i64).ok
+    let c4: Bool = !validate_arm_oneshot_fields(true, "schedule", false, false).ok
+    let c5: Bool = validate_arm_oneshot_fields(true, "retry", false, false).ok
+    let c6: Bool = is_late_or_stale_reason("stale_epoch") && str_eq(default_terminal_effect_reason("cancelled", ""), "cancelled")
+    let ru: AuthzErr = validate_resolve_unknown(ResolveUnknownIn { rec_terminal: false, rec_status: "unknown", target_status: "failed", has_ev: false, ev_verified: false, ev_level: "", has_receipt_ref: false, keys_match: true, handle_match: true, policy_match: true, has_completed_at: false, valid_out_digest: false })
+    let ve: AuthzErr = validate_verified_evidence(true, "accepted", "accepted", true, true, true)
+    let tg: AuthzErr = validate_target_guard_caps("t1", "repeatable", true, "accepted", true, false, false, true, true, true, true, "a1")
+    let gs: AuthzErr = validate_guard_spec_policy("s1", 1i64, true, 10i64, 60i64)
+    let sh: AuthzErr = validate_snapshot_health("g1", "a1", true, true, true, 1u64, 1u64)
+    c1 && c2 && c3 && c4 && c5 && c6 && ru.ok && ve.ok && tg.ok && gs.ok && sh.ok
+end

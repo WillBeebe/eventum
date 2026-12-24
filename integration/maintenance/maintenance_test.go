@@ -742,7 +742,7 @@ func TestCrashWindowsDivergenceAndMissingCorruptGraph_C11(t *testing.T) {
 }
 
 // TestRevocationFailClosedUnionPolicyOutputFencingAndNectereAdapter_C12 proves:
-//   - live vestigium/v1 (Revocation=false) fails closed with ReasonCapabilityMissing when revocation required;
+//   - live vestigium supports native revocation when required, while adapters with Revocation=false fail closed with ReasonCapabilityMissing;
 //   - union policy validation at activation rejects policies missing CapMutateClaim, CapReadEvidence, CapStart, or CapSubscribe;
 //   - read-only guarded workflow output is fenced when guarded claim drifts mid-flight;
 //   - real adapter/nectere (HMACProofVerifier + SignProof) verifies accepted handoffs into real Vestigium
@@ -752,7 +752,7 @@ func TestRevocationFailClosedUnionPolicyOutputFencingAndNectereAdapter_C12(t *te
 	rawReg, reg, _, suite := loadExamples(t)
 	t0, _ := contract.ParseUTC(suite.At)
 
-	t.Run("LiveVestigiumRevocationRequiredFailsClosed", func(t *testing.T) {
+	t.Run("LiveVestigiumNativeRevocationAndUnsupportedFailClosed", func(t *testing.T) {
 		tmp := t.TempDir()
 		graphPath := filepath.Join(tmp, "release.json")
 		if err := engine.InitVestigiumGraphFromScenario(graphPath, suite); err != nil {
@@ -762,15 +762,40 @@ func TestRevocationFailClosedUnionPolicyOutputFencingAndNectereAdapter_C12(t *te
 		exec := testkit.NewScriptedExecutor(clk, nil, testkit.IdempotentExecutorConfig())
 		pol := engine.LocalOperatorPolicyForRegistry(reg, "eventum.local", reg.Namespace)
 		liveCaps, _ := observe.New(observe.Config{ConditionalApplySupported: true}).Capabilities(ctx)
-		if liveCaps.Revocation {
-			t.Fatalf("expected pinned vestigium/v1 to honestly report Revocation=false")
+		if !liveCaps.Revocation {
+			t.Fatalf("expected live vestigium adapter to report Revocation=true, got %+v", liveCaps)
 		}
-		bindings := buildLiveBindings(t, ctx, reg, graphPath, exec, liveCaps)
-
-		_, err := engine.Open(ctx, engine.Config{
-			DBPath:            filepath.Join(tmp, "rev.db"),
+		liveBindings := buildLiveBindings(t, ctx, reg, graphPath, exec, liveCaps)
+		eng, err := engine.Open(ctx, engine.Config{
+			DBPath:            filepath.Join(tmp, "rev-ok.db"),
 			RawRegistry:       rawReg,
-			Bindings:          bindings,
+			Bindings:          liveBindings,
+			Policy:            &pol,
+			Principal:         "eventum.local",
+			Clock:             clk,
+			Executors:         allTargetExecMap(reg, exec),
+			RequireRevocation: true,
+		})
+		if err != nil {
+			t.Fatalf("expected Engine.Open with RequireRevocation=true to succeed on live vestigium, got %v", err)
+		}
+		_ = eng.Close()
+
+		noRevCfg := testkit.DefaultClaimPortConfig()
+		noRevCfg.Revocation = false
+		noRevClaims := testkit.NewFakeClaimPort(clk, nil, noRevCfg)
+		if err := noRevClaims.InitFromScenario(suite, 1); err != nil {
+			t.Fatalf("InitFromScenario: %v", err)
+		}
+
+		_, err = engine.Open(ctx, engine.Config{
+			DBPath:               filepath.Join(tmp, "rev.db"),
+			RawRegistry:          rawReg,
+			AllowOfflineRegistry: true,
+			Claims:               noRevClaims,
+			Graphs: map[string]contract.GraphRef{
+				"release": {Namespace: reg.Namespace, GraphID: "release", Epoch: 1, StorageAlias: "release-local"},
+			},
 			Policy:            &pol,
 			Principal:         "eventum.local",
 			Clock:             clk,
@@ -778,7 +803,7 @@ func TestRevocationFailClosedUnionPolicyOutputFencingAndNectereAdapter_C12(t *te
 			RequireRevocation: true,
 		})
 		if !contract.IsReason(err, contract.ReasonCapabilityMissing) {
-			t.Fatalf("expected ReasonCapabilityMissing when live vestigium lacks revocation, got %v", err)
+			t.Fatalf("expected ReasonCapabilityMissing when adapter lacks revocation, got %v", err)
 		}
 	})
 
@@ -1204,14 +1229,14 @@ func TestSchedulerLockExclusionPlanOracleParityAndCompatibilityPins_C13(t *testi
 	}
 
 	// 5. Pinned compatibility evidence assertions (docs/compatibility.md).
-	if observe.PinnedVestigiumVersion != "v0.0.0-20261214010247-e5575d0e89dd" {
+	if observe.PinnedVestigiumVersion != "v0.0.0-20261223164444-607203a56326" {
 		t.Fatalf("unexpected PinnedVestigiumVersion %q", observe.PinnedVestigiumVersion)
 	}
 	if nectere.DefaultCLIVersion != "1.25.0" {
 		t.Fatalf("unexpected nectere.DefaultCLIVersion %q", nectere.DefaultCLIVersion)
 	}
 	obsCaps, _ := obs.Capabilities(ctx)
-	if !obsCaps.ReadOnlyPlan || obsCaps.Revocation || obsCaps.ConditionalApply {
+	if !obsCaps.ReadOnlyPlan || !obsCaps.Revocation || obsCaps.ConditionalApply {
 		t.Fatalf("unexpected read-only Observer capabilities: %+v", obsCaps)
 	}
 	necCaps := nectere.LiveCapabilities(nectere.DefaultCLIVersion, false)

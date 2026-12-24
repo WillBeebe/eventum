@@ -275,7 +275,7 @@ func (a *Applier) recoverIntentLocked(ctx context.Context, row store.ApplyIntent
 	if err != nil {
 		return RecoveryOutcome{}, err
 	}
-	if revReason, revID, isRev := checkRevokedBranch(intent.ClaimID, curAncPins, revokedMap); isRev {
+	if revReason, revID, isRev := checkRevokedBranch(vg, curTargetPin, curAncPins, revokedMap); isRev {
 		out := contract.ApplyOutcome{
 			ApplyKey: row.ApplyKey,
 			Status:   contract.ApplyQuarantined,
@@ -616,7 +616,7 @@ func (a *Applier) executePreparedIntentLocked(ctx context.Context, intent contra
 			}
 			return errNoWriteSettled
 		}
-		if revReason, revID, isRev := checkRevokedBranch(intent.ClaimID, curAncPins, revokedMap); isRev {
+		if revReason, revID, isRev := checkRevokedBranch(g, curTargetPin, curAncPins, revokedMap); isRev {
 			quarantined = true
 			cbErr = contract.NewError(contract.ErrKindDenied, contract.ReasonClaimRevoked,
 				fmt.Sprintf("claim %q revoked (%s)", revID, revReason))
@@ -1020,12 +1020,20 @@ func normalizeAncestorPins(in []contract.ClaimPinEntry) ([]contract.ClaimPinEntr
 	return out, nil
 }
 
-func checkRevokedBranch(claimID string, ancestors []contract.ClaimPinEntry, revoked map[string]string) (string, string, bool) {
+func checkRevokedBranch(vg *vestigium.Graph, target contract.ClaimPinEntry, ancestors []contract.ClaimPinEntry, revoked map[string]string) (string, string, bool) {
+	if target.Revoked {
+		return nativeRevocationReason(vg, target.ID), target.ID, true
+	}
+	for _, a := range ancestors {
+		if a.Revoked {
+			return nativeRevocationReason(vg, a.ID), a.ID, true
+		}
+	}
 	if len(revoked) == 0 {
 		return "", "", false
 	}
-	if reason, ok := revoked[claimID]; ok {
-		return reason, claimID, true
+	if reason, ok := revoked[target.ID]; ok {
+		return reason, target.ID, true
 	}
 	for _, a := range ancestors {
 		if reason, ok := revoked[a.ID]; ok {
@@ -1033,6 +1041,15 @@ func checkRevokedBranch(claimID string, ancestors []contract.ClaimPinEntry, revo
 		}
 	}
 	return "", "", false
+}
+
+func nativeRevocationReason(vg *vestigium.Graph, claimID string) string {
+	if vg != nil {
+		if c, ok := vg.Get(claimID); ok && c.RevocationReason != "" {
+			return c.RevocationReason
+		}
+	}
+	return "revoked"
 }
 
 func checkAncestorRollbackOrTamper(g *vestigium.Graph, expectedAncs []contract.ClaimPinEntry) error {

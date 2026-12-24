@@ -65,8 +65,8 @@ func TestPathOverlap(t *testing.T) {
 		{"docs/conformance.md", "docs/conformance.md", true},
 	}
 	for _, tc := range cases {
-		if got := pathOverlap(tc.a, tc.b); got != tc.want {
-			t.Errorf("pathOverlap(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		if got, err := pathOverlap(tc.a, tc.b); err != nil || got != tc.want {
+			t.Errorf("pathOverlap(%q, %q) = (%v, %v), want (%v, nil)", tc.a, tc.b, got, err, tc.want)
 		}
 	}
 }
@@ -88,6 +88,15 @@ func TestClosureRejectsCyclesAndUnknown(t *testing.T) {
 	}
 	if !p["c"]["a"] || !p["c"]["b"] || len(p["c"]) != 2 {
 		t.Fatalf("unexpected ancestors for c: %v", p["c"])
+	}
+	id33 := strings.Repeat("a", 33)
+	id128 := strings.Repeat("b", 128)
+	if _, err := closure([]string{id33, id128}, map[string][]string{id128: {id33}}); err != nil {
+		t.Fatalf("closure with 33B and 128B IDs must pass: %v", err)
+	}
+	id129 := strings.Repeat("c", 129)
+	if _, err := closure([]string{id129}, nil); err == nil {
+		t.Fatal("closure with 129B ID must return error")
 	}
 }
 

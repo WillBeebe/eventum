@@ -259,7 +259,7 @@ func (r *Reconciler) ingestSingleEventLocked(ctx context.Context, ev nectere.Rev
 			Scope:     ev.Scope,
 			Subject:   ev.Subject,
 			Slot:      ev.Slot,
-			Epoch:     maxUint64(ev.Epoch, 1),
+			Epoch:     max(ev.Epoch, 1),
 			State:     StateProbeScheduled,
 			UpdatedAt: now,
 		}
@@ -288,7 +288,7 @@ func (r *Reconciler) ingestSnapshotSlot(ctx context.Context, scope nectere.Revie
 			Scope:   scope,
 			Subject: proj.Subject,
 			Slot:    proj.Slot,
-			Epoch:   maxUint64(proj.Epoch, 1),
+			Epoch:   max(proj.Epoch, 1),
 			State:   StateProbeScheduled,
 		}
 	}
@@ -372,6 +372,8 @@ func (r *Reconciler) evaluateAllObligations(ctx context.Context, scope nectere.R
 	}
 	report.Obligations = outObs
 	report.AttentionRows = buildAttentionRows(outObs)
-	aggregateReportEvidence(&report, outObs)
+	if err := aggregateReportEvidence(&report, outObs); err != nil {
+		return report, err
+	}
 	return report, nil
 }

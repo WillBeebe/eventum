@@ -2,6 +2,8 @@ package maintenance
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	rmpfari "github.com/WillBeebe/eventum/internal/fari5wave4/rmp"
 	"github.com/WillBeebe/eventum/internal/store"
 )
 
@@ -274,7 +277,11 @@ func (p *Planner) RequestRepair(ctx context.Context, req contract.RepairRequest,
 		return store.RepairRow{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonNotFound,
 			fmt.Sprintf("claim %q missing from graph %s@%d", req.ClaimID, ref.GraphID, ref.Epoch))
 	}
-	if cv.Revoked || hasRevokedAncestor(snap.Claims, req.ClaimID) {
+	revAnc, err := hasRevokedAncestor(snap.Claims, req.ClaimID)
+	if err != nil {
+		return store.RepairRow{}, err
+	}
+	if cv.Revoked || revAnc {
 		return store.RepairRow{}, contract.NewError(contract.ErrKindConflict, contract.ReasonClaimRevoked,
 			fmt.Sprintf("claim %q branch is quarantined/revoked", req.ClaimID))
 	}
@@ -304,7 +311,11 @@ func (p *Planner) RequestRepair(ctx context.Context, req contract.RepairRequest,
 	}
 	if existing, found := findRepairByPins(claimRepairs, cv.InputFingerprint, bDig, redriveGen); found {
 		if waiterID != "" {
-			existing.Waiters = mergeWaiters(existing.Waiters, waiterID)
+			mergedWaiters, err := mergeWaiters(existing.Waiters, waiterID)
+			if err != nil {
+				return store.RepairRow{}, err
+			}
+			existing.Waiters = mergedWaiters
 			existing.UpdatedAt = nowUTC
 			if err := p.store.UpsertRepair(ctx, existing); err != nil {
 				return store.RepairRow{}, err
@@ -443,28 +454,35 @@ func (p *Planner) RedriveRepair(ctx context.Context, operator, justification, na
 	if err != nil {
 		return 0, err
 	}
-	var latestNonSuperseded *store.RepairRow
-	for i := range claimRepairs {
-		r := claimRepairs[i]
-		if r.BindingDigest != bDig {
-			continue
+	sts, bds, gens, usecs, unsecs := make([]string, len(claimRepairs)), make([]string, len(claimRepairs)), make([]uint64, len(claimRepairs)), make([]int64, len(claimRepairs)), make([]int64, len(claimRepairs))
+	for i, r := range claimRepairs {
+		u := r.UpdatedAt.UTC()
+		sts[i], bds[i], gens[i], usecs[i], unsecs[i] = r.Status, string(r.BindingDigest), r.RedriveGen, u.Unix(), int64(u.Nanosecond())
+	}
+	var chk rmpfari.RedriveCheckOut
+	if len(sts) <= 4095 {
+		chk, err = rmpfari.TryCheckRedriveEligible(sts, bds, gens, usecs, unsecs, string(bDig))
+	} else {
+		var st rmpfari.RedriveScanState
+		for off := 0; off < len(sts); off += 4095 {
+			end := off + 4095
+			if end > len(sts) {
+				end = len(sts)
+			}
+			st, err = rmpfari.TryScanRedriveChunk(sts[off:end], bds[off:end], gens[off:end], usecs[off:end], unsecs[off:end], string(bDig), st)
+			if err != nil {
+				break
+			}
 		}
-		if isInFlightRepairStatus(r.Status) {
-			return 0, contract.NewError(contract.ErrKindConflict, contract.ReasonVersionConflict,
-				fmt.Sprintf("cannot redrive claim %q while repair %q is %s", claimID, r.RepairKey, r.Status))
-		}
-		if r.Status == RepairSuperseded {
-			continue
-		}
-		if latestNonSuperseded == nil || r.RedriveGen > latestNonSuperseded.RedriveGen ||
-			(r.RedriveGen == latestNonSuperseded.RedriveGen && !r.UpdatedAt.Before(latestNonSuperseded.UpdatedAt)) {
-			cp := r
-			latestNonSuperseded = &cp
+		if err == nil {
+			chk, err = rmpfari.TryFinishRedriveCheck(st)
 		}
 	}
-	if latestNonSuperseded == nil || !isTerminalNegativeRepairStatus(latestNonSuperseded.Status) {
-		return 0, contract.NewError(contract.ErrKindInvalid, contract.ReasonNotFound,
-			fmt.Sprintf("no active negative-outcome repair eligible for redrive on claim %q", claimID))
+	if err != nil {
+		return 0, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, err.Error())
+	}
+	if !chk.Ok {
+		return 0, contract.NewError(contract.ErrorKind(chk.Kind), contract.ReasonCode(chk.Reason), chk.Message)
 	}
 	nextGen := curGen + 1
 	genKey := fmt.Sprintf("maintenance_redrive_gen:%s:%s:%d:%s:%s", namespace, graphID, epoch, claimID, string(bDig))
@@ -494,7 +512,10 @@ func (p *Planner) planAndReconcileRepairs(
 	now time.Time,
 	res *ReconcileResult,
 ) error {
-	quarantinedSet := computeQuarantinedSet(snap.Claims, snap.Queue)
+	quarantinedSet, err := computeQuarantinedSet(snap.Claims, snap.Queue)
+	if err != nil {
+		return err
+	}
 	staleSet := make([]string, 0, len(snap.Queue))
 	quarantinedList := make([]string, 0, len(quarantinedSet))
 	readyFrontier := make([]string, 0)
@@ -613,42 +634,26 @@ func (p *Planner) planAndReconcileRepairs(
 		if frontierHandled[old.ClaimID] {
 			continue
 		}
-		claimStatus := res.ClaimStatuses[old.ClaimID].Status
-		reason := contract.ReasonSuperseded
-		if claimStatus == "quarantined" {
-			reason = contract.ReasonClaimRevoked
+		act, err := rmpfari.TryClassifyNonFrontierRepair(old.Status, res.ClaimStatuses[old.ClaimID].Status, len(old.Waiters) > 0)
+		if err != nil {
+			return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, err.Error())
 		}
-		switch old.Status {
-		case RepairDesired:
-			old.Status = RepairSuperseded
-			old.Reason = reason
-			old.UpdatedAt = now
-			if claimStatus == "fresh" {
-				// Settled fresh claims no longer need queued waiters carried forward.
-				old.Waiters = nil
-			}
-			if err := p.store.UpsertRepair(ctx, old); err != nil {
-				return err
-			}
+		if !act.Update {
+			continue
+		}
+		old.Status = act.NewStatus
+		if act.Reason != "" {
+			old.Reason = contract.ReasonCode(act.Reason)
+		}
+		if act.ClearWaiters {
+			old.Waiters = nil
+		}
+		old.UpdatedAt = now
+		if err := p.store.UpsertRepair(ctx, old); err != nil {
+			return err
+		}
+		if act.RecordSuperseded {
 			res.SupersededRepairs = append(res.SupersededRepairs, old.RepairKey)
-		case RepairActive:
-			old.Status = RepairSupersedable
-			old.Reason = reason
-			old.UpdatedAt = now
-			if claimStatus == "fresh" {
-				old.Waiters = nil
-			}
-			if err := p.store.UpsertRepair(ctx, old); err != nil {
-				return err
-			}
-		case RepairSupersedable, RepairSuperseded:
-			if claimStatus == "fresh" && len(old.Waiters) > 0 {
-				old.Waiters = nil
-				old.UpdatedAt = now
-				if err := p.store.UpsertRepair(ctx, old); err != nil {
-					return err
-				}
-			}
 		}
 	}
 
@@ -689,10 +694,15 @@ func (p *Planner) reconcileFrontierClaim(
 	}
 
 	// 1. Check whether an in-flight active/supersedable repair exists on another key
-	//    (or exact same key), mark obsolete old desired/in-flight repairs on fingerprint drift,
-	//    and carry forward any pending waiters from superseded/supersedable repairs.
+	//    (or exact same key), prepare obsolete/superseded updates in memory, and
+	//    merge all carried waiters before persisting any old rows.
 	var hasInFlightOther bool
 	var carriedWaiters []string
+	type pendingOldSave struct {
+		row        store.RepairRow
+		superseded bool
+	}
+	var pendingSaves []pendingOldSave
 	for _, old := range claimRepairs {
 		if old.RepairKey == rKey {
 			continue
@@ -702,42 +712,56 @@ func (p *Planner) reconcileFrontierClaim(
 			old.Status = RepairSuperseded
 			old.Reason = contract.ReasonSuperseded
 			old.UpdatedAt = now
-			carriedWaiters = mergeWaiters(carriedWaiters, old.Waiters...)
-			old.Waiters = nil
-			if err := p.store.UpsertRepair(ctx, old); err != nil {
+			merged, err := mergeWaiters(carriedWaiters, old.Waiters...)
+			if err != nil {
 				return info, nil, nil, err
 			}
-			res.SupersededRepairs = append(res.SupersededRepairs, old.RepairKey)
+			carriedWaiters = merged
+			old.Waiters = nil
+			pendingSaves = append(pendingSaves, pendingOldSave{row: old, superseded: true})
 		case RepairActive:
-			// In-flight work becomes supersedable, holding slot until settlement.
 			old.Status = RepairSupersedable
 			old.Reason = contract.ReasonSuperseded
 			old.UpdatedAt = now
-			carriedWaiters = mergeWaiters(carriedWaiters, old.Waiters...)
-			old.Waiters = nil
-			if err := p.store.UpsertRepair(ctx, old); err != nil {
+			merged, err := mergeWaiters(carriedWaiters, old.Waiters...)
+			if err != nil {
 				return info, nil, nil, err
 			}
+			carriedWaiters = merged
+			old.Waiters = nil
+			pendingSaves = append(pendingSaves, pendingOldSave{row: old})
 			hasInFlightOther = true
 		case RepairSupersedable:
 			if len(old.Waiters) > 0 {
-				carriedWaiters = mergeWaiters(carriedWaiters, old.Waiters...)
-				old.Waiters = nil
-				old.UpdatedAt = now
-				if err := p.store.UpsertRepair(ctx, old); err != nil {
+				merged, err := mergeWaiters(carriedWaiters, old.Waiters...)
+				if err != nil {
 					return info, nil, nil, err
 				}
+				carriedWaiters = merged
+				old.Waiters = nil
+				old.UpdatedAt = now
+				pendingSaves = append(pendingSaves, pendingOldSave{row: old})
 			}
 			hasInFlightOther = true
 		case RepairSuperseded:
 			if len(old.Waiters) > 0 {
-				carriedWaiters = mergeWaiters(carriedWaiters, old.Waiters...)
-				old.Waiters = nil
-				old.UpdatedAt = now
-				if err := p.store.UpsertRepair(ctx, old); err != nil {
+				merged, err := mergeWaiters(carriedWaiters, old.Waiters...)
+				if err != nil {
 					return info, nil, nil, err
 				}
+				carriedWaiters = merged
+				old.Waiters = nil
+				old.UpdatedAt = now
+				pendingSaves = append(pendingSaves, pendingOldSave{row: old})
 			}
+		}
+	}
+	for _, ps := range pendingSaves {
+		if err := p.store.UpsertRepair(ctx, ps.row); err != nil {
+			return info, nil, nil, err
+		}
+		if ps.superseded {
+			res.SupersededRepairs = append(res.SupersededRepairs, ps.row.RepairKey)
 		}
 	}
 
@@ -748,7 +772,11 @@ func (p *Planner) reconcileFrontierClaim(
 			occurredAt = cur.CreatedAt
 		}
 		if len(carriedWaiters) > 0 {
-			cur.Waiters = mergeWaiters(cur.Waiters, carriedWaiters...)
+			merged, err := mergeWaiters(cur.Waiters, carriedWaiters...)
+			if err != nil {
+				return info, nil, nil, err
+			}
+			cur.Waiters = merged
 			cur.UpdatedAt = now
 			if err := p.store.UpsertRepair(ctx, cur); err != nil {
 				return info, nil, nil, err
@@ -801,7 +829,11 @@ func (p *Planner) reconcileFrontierClaim(
 			}, evPtr, nil
 
 		case cur.Status == RepairSuperseded:
-			carriedWaiters = mergeWaiters(carriedWaiters, cur.Waiters...)
+			merged, err := mergeWaiters(carriedWaiters, cur.Waiters...)
+			if err != nil {
+				return info, nil, nil, err
+			}
+			carriedWaiters = merged
 		}
 	}
 
@@ -880,21 +912,9 @@ func (p *Planner) appendRevalidationEvent(ctx context.Context, ref contract.Grap
 }
 
 func (p *Planner) emitEdgeEvents(ctx context.Context, ref contract.GraphRef, cv, prev contract.ClaimView, seen bool, now time.Time) ([]contract.JournalRecord, error) {
-	var topics []string
-	if cv.Revoked && (!seen || !prev.Revoked) {
-		topics = append(topics, contract.TopicVestigiumClaimRevoked)
-	}
-	if seen && cv.Revision > prev.Revision {
-		topics = append(topics, contract.TopicVestigiumClaimRevised)
-	}
-	if seen && prev.Stale && !cv.Stale && !cv.Expired && !cv.Revoked {
-		topics = append(topics, contract.TopicVestigiumClaimRefreshed)
-	}
-	if cv.Expired && (!seen || !prev.Expired) {
-		topics = append(topics, contract.TopicVestigiumClaimExpired)
-	}
-	if cv.Stale && !cv.Revoked && (!seen || !prev.Stale || cv.ReasonFingerprint != prev.ReasonFingerprint) {
-		topics = append(topics, contract.TopicVestigiumClaimStale)
+	topics, err := rmpfari.TryComputeEdgeTopics(seen, cv.Revoked, int64(cv.Revision), cv.Stale, cv.Expired, string(cv.ReasonFingerprint), prev.Revoked, int64(prev.Revision), prev.Stale, prev.Expired, string(prev.ReasonFingerprint))
+	if err != nil {
+		return nil, err
 	}
 
 	var out []contract.JournalRecord
@@ -998,111 +1018,86 @@ func (p *Planner) effectiveRedriveGen(ctx context.Context, ref contract.GraphRef
 	return gen, nil
 }
 
-func checkPersistedRollback(ref contract.GraphRef, prevObs map[string]contract.ClaimView, snap contract.Snapshot) error {
-	prevIDs := make([]string, 0, len(prevObs))
-	for cid := range prevObs {
-		prevIDs = append(prevIDs, cid)
+func toClaimSnapItems(m map[string]contract.ClaimView) []rmpfari.ClaimSnapItem {
+	ids := make([]string, 0, len(m))
+	for cid := range m {
+		ids = append(ids, cid)
 	}
-	slices.Sort(prevIDs)
-	for _, cid := range prevIDs {
-		pClaim := prevObs[cid]
-		cClaim, ok := snap.Claims[cid]
-		if !ok {
-			return contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
-				fmt.Sprintf("graph %q claim %q disappeared at epoch %d without explicit new epoch", ref.GraphID, cid, ref.Epoch))
+	slices.Sort(ids)
+	out := make([]rmpfari.ClaimSnapItem, len(ids))
+	for i, cid := range ids {
+		c := m[cid]
+		cr, ex := c.CreatedAt.UTC(), c.Expiry.UTC()
+		depSum := sha256.Sum256([]byte(strings.Join(c.Dependencies, "\x00")))
+		out[i] = rmpfari.ClaimSnapItem{
+			Id: cid, Revision: int64(c.Revision), EvidenceSha: string(c.EvidenceSHA256),
+			CreatedSec: cr.Unix(), CreatedNsec: int64(cr.Nanosecond()),
+			ExpirySec: ex.Unix(), ExpiryNsec: int64(ex.Nanosecond()),
+			DepsSha: hex.EncodeToString(depSum[:]),
 		}
-		if cClaim.Revision < pClaim.Revision {
-			return contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
-				fmt.Sprintf("graph %q claim %q revision rolled back %d -> %d at epoch %d",
-					ref.GraphID, cid, pClaim.Revision, cClaim.Revision, ref.Epoch))
-		}
-		if cClaim.Revision == pClaim.Revision && (cClaim.EvidenceSHA256 != pClaim.EvidenceSHA256 ||
-			!cClaim.CreatedAt.Equal(pClaim.CreatedAt) ||
-			!cClaim.Expiry.Equal(pClaim.Expiry) ||
-			!slices.Equal(cClaim.Dependencies, pClaim.Dependencies)) {
-			return contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback,
-				fmt.Sprintf("graph %q claim %q mutated at unchanged revision %d (epoch %d)",
-					ref.GraphID, cid, cClaim.Revision, ref.Epoch))
-		}
+	}
+	return out
+}
+
+func checkPersistedRollback(ref contract.GraphRef, prevObs map[string]contract.ClaimView, snap contract.Snapshot) error {
+	res, err := rmpfari.TryCheckPersistedRollback(toClaimSnapItems(prevObs), toClaimSnapItems(snap.Claims))
+	if err != nil {
+		return contract.NewError(contract.ErrKindConflict, contract.ReasonGraphRollback, err.Error())
+	}
+	if !res.Ok {
+		return contract.NewError(contract.ErrorKind(res.Kind), contract.ReasonCode(res.Reason), fmt.Sprintf("graph %q (epoch %d): %s", ref.GraphID, ref.Epoch, res.Message))
 	}
 	return nil
 }
 
 func computeEarliestFutureExpiry(snap contract.Snapshot, now time.Time) *time.Time {
-	var earliest *time.Time
+	n := len(snap.Claims)
+	revs, exps, hasE, es, ens := make([]bool, 0, n), make([]bool, 0, n), make([]bool, 0, n), make([]int64, 0, n), make([]int64, 0, n)
 	for _, cv := range snap.Claims {
-		if cv.Revoked || cv.Expired || cv.Expiry.IsZero() {
-			continue
-		}
-		exp := cv.Expiry.UTC()
-		if !exp.After(now) {
-			continue
-		}
-		if earliest == nil || exp.Before(*earliest) {
-			e := exp
-			earliest = &e
-		}
+		revs, exps, hasE = append(revs, cv.Revoked), append(exps, cv.Expired), append(hasE, !cv.Expiry.IsZero())
+		u := cv.Expiry.UTC()
+		es, ens = append(es, u.Unix()), append(ens, int64(u.Nanosecond()))
 	}
-	return earliest
+	nu := now.UTC()
+	res, err := rmpfari.TryComputeEarliestFutureExpiry(revs, exps, hasE, es, ens, nu.Unix(), int64(nu.Nanosecond()))
+	if err != nil || !res.F0 {
+		return nil
+	}
+	t := time.Unix(res.F1, res.F2).UTC()
+	return &t
 }
 
-func computeQuarantinedSet(claims map[string]contract.ClaimView, queue []contract.RevalidationEntry) map[string]bool {
-	q := make(map[string]bool)
+func computeQuarantinedSet(claims map[string]contract.ClaimView, queue []contract.RevalidationEntry) (map[string]bool, error) {
+	ids, revs := make([]string, 0, len(claims)), make([]bool, 0, len(claims))
+	var dSrc, dDst, qRevs []string
 	for cid, cv := range claims {
-		if cv.Revoked {
-			q[cid] = true
+		ids, revs = append(ids, cid), append(revs, cv.Revoked)
+		for _, dep := range cv.Dependencies {
+			dSrc, dDst = append(dSrc, cid), append(dDst, dep)
 		}
 	}
 	for _, entry := range queue {
 		if entry.Revoked {
-			q[entry.ClaimID] = true
+			qRevs = append(qRevs, entry.ClaimID)
 		}
 	}
-	// Propagate quarantine downstream to every transitive dependent.
-	for {
-		changed := false
-		for cid, cv := range claims {
-			if q[cid] {
-				continue
-			}
-			for _, dep := range cv.Dependencies {
-				if q[dep] {
-					q[cid] = true
-					changed = true
-					break
-				}
-			}
-		}
-		if !changed {
-			break
-		}
+	list, err := rmpfari.TryComputeQuarantinedSet(ids, revs, dSrc, dDst, qRevs)
+	if err != nil {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("compute quarantined set: %v", err))
 	}
-	return q
+	q := make(map[string]bool, len(list))
+	for _, cid := range list {
+		q[cid] = true
+	}
+	return q, nil
 }
 
-func hasRevokedAncestor(claims map[string]contract.ClaimView, claimID string) bool {
-	visited := make(map[string]bool)
-	var walk func(string) bool
-	walk = func(id string) bool {
-		if visited[id] {
-			return false
-		}
-		visited[id] = true
-		cv, ok := claims[id]
-		if !ok {
-			return false
-		}
-		if cv.Revoked {
-			return true
-		}
-		for _, dep := range cv.Dependencies {
-			if walk(dep) {
-				return true
-			}
-		}
-		return false
+func hasRevokedAncestor(claims map[string]contract.ClaimView, claimID string) (bool, error) {
+	q, err := computeQuarantinedSet(claims, nil)
+	if err != nil {
+		return false, err
 	}
-	return walk(claimID)
+	return q[claimID], nil
 }
 
 func repairsForClaim(repairs []store.RepairRow, claimID string) []store.RepairRow {
@@ -1124,27 +1119,15 @@ func findRepairByPins(repairs []store.RepairRow, inputFP, bindDig contract.Diges
 	return store.RepairRow{}, false
 }
 
-func mergeWaiters(existing []string, add ...string) []string {
-	set := make(map[string]struct{}, len(existing)+len(add))
-	for _, w := range existing {
-		if w != "" {
-			set[w] = struct{}{}
-		}
+func mergeWaiters(existing []string, add ...string) ([]string, error) {
+	out, err := rmpfari.TryMergeWaiters(existing, add)
+	if err != nil {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("merge waiters: %v", err))
 	}
-	for _, w := range add {
-		if w != "" {
-			set[w] = struct{}{}
-		}
+	if len(out) == 0 {
+		return nil, nil
 	}
-	if len(set) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(set))
-	for w := range set {
-		out = append(out, w)
-	}
-	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 func formatWaiterID(req contract.RepairRequest) string {

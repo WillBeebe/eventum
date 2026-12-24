@@ -3,10 +3,10 @@ package router
 import (
 	"context"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/eventum/contract"
+	tadfari "github.com/WillBeebe/eventum/internal/fari5wave4/tad"
 )
 
 // CutoverResult reports the updated retired subscription version and newly
@@ -90,7 +90,7 @@ func ValidateSubscriptionSpec(spec contract.SubscriptionSpec) error {
 	if err := contract.ValidateTopic(spec.Topic); err != nil {
 		return contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, "invalid subscription topic", err)
 	}
-	if strings.ContainsAny(spec.Topic, "*?[\\") {
+	if wildcard, err := tadfari.TryIsWildcardTopic(spec.Topic); err != nil || wildcard {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
 			fmt.Sprintf("subscription %s@%d topic %q must be an exact non-wildcard topic", spec.SubscriptionID, spec.Version, spec.Topic))
 	}
@@ -112,29 +112,19 @@ func ValidateSubscriptionSpec(spec contract.SubscriptionSpec) error {
 }
 
 func isDisallowedMatchKey(k string) bool {
-	return strings.ContainsAny(k, ".[]*?\\")
+	bad, err := tadfari.TryIsDisallowedMatchKey(k)
+	return err != nil || bad
 }
 
-// MatchesEvent evaluates whether a journal event satisfies a subscription's
-// enabled state, [ActiveFromSeq, RetiredAtSeq) barrier, exact namespace/source/
-// topic identity, and conjunctive scalar Match equality.
 func MatchesEvent(sub contract.SubscriptionSpec, rec contract.JournalRecord) bool {
-	if sub.Disabled {
-		return false
-	}
-	if sub.ActiveFromSeq > 0 && rec.Seq < sub.ActiveFromSeq {
-		return false
-	}
-	if sub.RetiredAtSeq > 0 && rec.Seq >= sub.RetiredAtSeq {
+	if ok, err := tadfari.TryMatchesEventHeader(sub.Disabled, sub.ActiveFromSeq, sub.RetiredAtSeq, rec.Seq,
+		rec.Event.Namespace, sub.Namespace, rec.Event.Source, sub.Source, rec.Event.Type, sub.Topic); err != nil || !ok {
 		return false
 	}
 	return matchesExactFields(sub, rec.Event)
 }
 
 func matchesExactFields(sub contract.SubscriptionSpec, ev contract.Event) bool {
-	if ev.Namespace != sub.Namespace || ev.Source != sub.Source || ev.Type != sub.Topic {
-		return false
-	}
 	for k, wantRaw := range sub.Match {
 		if isDisallowedMatchKey(k) {
 			return false
@@ -394,40 +384,34 @@ func (r *Router) ActivateCompiledRegistry(ctx context.Context, subs []contract.S
 }
 
 func seqRangesOverlap(aStart, aEnd, bStart, bEnd uint64) bool {
-	aBeforeB := aEnd != 0 && aEnd <= bStart
-	bBeforeA := bEnd != 0 && bEnd <= aStart
-	return !aBeforeB && !bBeforeA
+	ov, err := tadfari.TrySeqRangesOverlap(aStart, aEnd, bStart, bEnd)
+	return err != nil || ov
+}
+
+func canonicalMatchString(m map[string]any) (string, error) {
+	if len(m) == 0 {
+		return "{}", nil
+	}
+	b, err := contract.CanonicalizeValue(m)
+	return string(b), err
 }
 
 func verifyImmutableSubMatch(existing, candidate contract.SubscriptionSpec, checkActiveFrom bool) error {
-	if existing.DefinitionID != candidate.DefinitionID || existing.Source != candidate.Source || existing.Topic != candidate.Topic {
+	exMatch, err := canonicalMatchString(existing.Match)
+	if err != nil {
+		return err
+	}
+	candMatch, err := canonicalMatchString(candidate.Match)
+	if err != nil {
+		return err
+	}
+	code, ferr := tadfari.TryCheckImmutableSubFields(existing.DefinitionID, candidate.DefinitionID, existing.Source, candidate.Source, existing.Topic, candidate.Topic, checkActiveFrom, existing.ActiveFromSeq, candidate.ActiveFromSeq, exMatch, candMatch)
+	if ferr != nil {
+		return contract.WrapError(contract.ErrKindConflict, contract.ReasonAliasChanged, "immutable subscription validation error", ferr)
+	}
+	if code != "" {
 		return contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-			fmt.Sprintf("immutable subscription %s@%d fields changed", candidate.SubscriptionID, candidate.Version))
-	}
-	if checkActiveFrom && existing.ActiveFromSeq != candidate.ActiveFromSeq {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-			fmt.Sprintf("immutable subscription %s@%d active_from_seq changed (%d -> %d)",
-				candidate.SubscriptionID, candidate.Version, existing.ActiveFromSeq, candidate.ActiveFromSeq))
-	}
-	exMatch := "{}"
-	if len(existing.Match) > 0 {
-		b, err := contract.CanonicalizeValue(existing.Match)
-		if err != nil {
-			return err
-		}
-		exMatch = string(b)
-	}
-	candMatch := "{}"
-	if len(candidate.Match) > 0 {
-		b, err := contract.CanonicalizeValue(candidate.Match)
-		if err != nil {
-			return err
-		}
-		candMatch = string(b)
-	}
-	if exMatch != candMatch {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-			fmt.Sprintf("immutable subscription %s@%d match criteria changed", candidate.SubscriptionID, candidate.Version))
+			fmt.Sprintf("immutable subscription %s@%d %s", candidate.SubscriptionID, candidate.Version, code))
 	}
 	return nil
 }

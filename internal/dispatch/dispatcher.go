@@ -7,8 +7,45 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	tadfari "github.com/WillBeebe/eventum/internal/fari5wave4/tad"
 	"github.com/WillBeebe/mater/effect"
 )
+
+func (d *Dispatcher) failPendingTerminal(ctx context.Context, rec contract.EffectRecord, now time.Time, defReason contract.ReasonCode, err error, guardEval *contract.GuardEvaluation, rep *DispatchReport) bool {
+	reason := contract.ReasonOf(err)
+	if reason == "" {
+		reason = defReason
+	}
+	ok, _, cerr := d.commitTerminalAndNotify(ctx, rec, 0, contract.EffectFailed, reason, "", "", true, now, nil, nil, guardEval, false)
+	if cerr != nil {
+		rep.Errors = append(rep.Errors, cerr)
+		return false
+	}
+	return ok
+}
+
+func (d *Dispatcher) retryNotStarted(ctx context.Context, rec contract.EffectRecord, epoch uint64, now time.Time, rep *DispatchReport) {
+	requeued, failed, _, rerr := d.requeueWithBackoff(ctx, rec, epoch, now)
+	if rerr != nil {
+		rep.Errors = append(rep.Errors, rerr)
+	} else if requeued {
+		rep.NotStarted++
+	} else if failed {
+		rep.ExpiredPending++
+	}
+}
+
+func recordDispatchCommitErr(rep *RecoveryReport, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ok, ferr := tadfari.TryIsLateOrStaleReason(string(contract.ReasonOf(err))); ferr == nil && ok {
+		rep.LateIgnored++
+	} else {
+		rep.Errors = append(rep.Errors, err)
+	}
+	return true
+}
 
 const (
 	defaultLeaseDuration = 60 * time.Second
@@ -399,12 +436,7 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 
 	if hasLookup && lerr == nil && obs.Handle != "" {
 		disp, matched := d.classifySendingRecovery(true, obs, nil, gateOpen, false, "dispatch_lookup_handle")
-		if err := d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, obs.Handle, now); err != nil {
-			if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-				rep.LateIgnored++
-				return
-			}
-			rep.Errors = append(rep.Errors, err)
+		if recordDispatchCommitErr(rep, d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, obs.Handle, now)) {
 			return
 		}
 		rep.HandlesRecovered++
@@ -418,13 +450,8 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 		if rec.CancelReq {
 			if cobs, cerr := execAdapter.Cancel(ctx, obs.Handle); cerr == nil && (cobs.Status == contract.EffectCancelled || caps.CancelGuarantee) {
 				obsCopy := cobs
-				ok, late, oerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now, &obsCopy, nil, nil, true)
-				if oerr != nil {
-					rep.Errors = append(rep.Errors, oerr)
-					return
-				}
-				if late {
-					rep.LateIgnored++
+				ok, _, oerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now, &obsCopy, nil, nil, true)
+				if recordDispatchCommitErr(rep, oerr) {
 					return
 				}
 				if ok {
@@ -460,13 +487,8 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 			reason = contract.ReasonDeadlineExceeded
 			wasCancel = false
 		}
-		ok, late, cerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, status, reason, "", "", true, now, nil, nil, nil, wasCancel)
-		if cerr != nil {
-			rep.Errors = append(rep.Errors, cerr)
-			return
-		}
-		if late {
-			rep.LateIgnored++
+		ok, _, cerr := d.commitTerminalAndNotify(ctx, rec, newEpoch, status, reason, "", "", true, now, nil, nil, nil, wasCancel)
+		if recordDispatchCommitErr(rep, cerr) {
 			return
 		}
 		if ok {
@@ -508,12 +530,7 @@ func (d *Dispatcher) recoverSendingEffect(ctx context.Context, rec contract.Effe
 		cmd := buildExecutorCommand(rec, ec, pins, newEpoch, d.policyDigest)
 		handle, serr := execAdapter.Start(ctx, cmd)
 		if serr == nil && handle != "" {
-			if err := d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, handle, now); err != nil {
-				if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-					rep.LateIgnored++
-					return
-				}
-				rep.Errors = append(rep.Errors, err)
+			if recordDispatchCommitErr(rep, d.store.CommitEffectSent(ctx, rec.EffectKey, newEpoch, handle, now)) {
 				return
 			}
 			d.clearRetryState(ctx, rec.EffectKey, now)
@@ -549,12 +566,7 @@ func (d *Dispatcher) markUnknownHoldingSlot(ctx context.Context, rec contract.Ef
 	if reason == "" {
 		reason = contract.ReasonDispatchUnknown
 	}
-	if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectUnknown, reason, "", "", false, now); err != nil {
-		if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-			rep.LateIgnored++
-			return
-		}
-		rep.Errors = append(rep.Errors, err)
+	if recordDispatchCommitErr(rep, d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectUnknown, reason, "", "", false, now)) {
 		return
 	}
 	_ = d.store.AppendAudit(ctx, contract.AuditRecord{
@@ -601,12 +613,7 @@ func (d *Dispatcher) inspectActiveHandle(ctx context.Context, rec contract.Effec
 	leaseExpired := rec.LeaseUntil == nil || !now.Before(*rec.LeaseUntil)
 	if (reclaimExpired || leaseExpired) && rec.Status != contract.EffectUnknown {
 		newEp, rerr := d.store.ReclaimEffectLease(ctx, rec.EffectKey, rec.LeaseEpoch, d.ownerID, now.Add(d.leaseDur), now)
-		if rerr != nil {
-			if contract.IsReason(rerr, contract.ReasonLateAfterTerminal) || contract.IsReason(rerr, contract.ReasonStaleEpoch) {
-				rep.LateIgnored++
-				return
-			}
-			rep.Errors = append(rep.Errors, rerr)
+		if recordDispatchCommitErr(rep, rerr) {
 			return
 		}
 		epoch = newEp
@@ -640,12 +647,7 @@ func (d *Dispatcher) settleObservation(ctx context.Context, rec contract.EffectR
 	case contract.EffectCompleted, contract.EffectAccepted:
 		// Never accept late output into an effect whose cancellation was already requested (docs/operations.md, C08).
 		if rec.CancelReq {
-			if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now); err != nil {
-				if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-					rep.LateIgnored++
-					return
-				}
-				rep.Errors = append(rep.Errors, err)
+			if recordDispatchCommitErr(rep, d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectCancelled, contract.ReasonCancelled, "", "", true, now)) {
 				return
 			}
 			_ = d.store.AppendAudit(ctx, contract.AuditRecord{
@@ -689,12 +691,7 @@ func (d *Dispatcher) settleObservation(ctx context.Context, rec contract.EffectR
 			} else if pinErr != nil && contract.ReasonOf(pinErr) != "" {
 				reason = contract.ReasonOf(pinErr)
 			}
-			if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectRejected, reason, "", "", true, now); err != nil {
-				if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-					rep.LateIgnored++
-					return
-				}
-				rep.Errors = append(rep.Errors, err)
+			if recordDispatchCommitErr(rep, d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, contract.EffectRejected, reason, "", "", true, now)) {
 				return
 			}
 			rep.Rejected++
@@ -719,12 +716,7 @@ func (d *Dispatcher) settleObservation(ctx context.Context, rec contract.EffectR
 		if pins.RequiredLevel == contract.VerifyCompleted && ev.Level == contract.VerifyCompleted {
 			finalStatus = contract.EffectCompleted
 		}
-		if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, finalStatus, "", ev.ReceiptRef, ev.OutputDigest, true, now); err != nil {
-			if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-				rep.LateIgnored++
-				return
-			}
-			rep.Errors = append(rep.Errors, err)
+		if recordDispatchCommitErr(rep, d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, finalStatus, "", ev.ReceiptRef, ev.OutputDigest, true, now)) {
 			return
 		}
 		if finalStatus == contract.EffectAccepted {
@@ -749,23 +741,12 @@ func (d *Dispatcher) settleObservation(ctx context.Context, rec contract.EffectR
 		})
 
 	case contract.EffectRejected, contract.EffectFailed, contract.EffectCancelled:
-		reason := obs.Reason
+		reasonStr, _ := tadfari.TryDefaultTerminalEffectReason(string(obs.Status), string(obs.Reason))
+		reason := contract.ReasonCode(reasonStr)
 		if reason == "" {
-			switch obs.Status {
-			case contract.EffectRejected:
-				reason = contract.ReasonRejected
-			case contract.EffectCancelled:
-				reason = contract.ReasonCancelled
-			default:
-				reason = contract.ReasonFailed
-			}
+			reason = contract.ReasonFailed
 		}
-		if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, obs.Status, reason, "", "", true, now); err != nil {
-			if contract.IsReason(err, contract.ReasonLateAfterTerminal) || contract.IsReason(err, contract.ReasonStaleEpoch) {
-				rep.LateIgnored++
-				return
-			}
-			rep.Errors = append(rep.Errors, err)
+		if recordDispatchCommitErr(rep, d.store.CommitEffectOutcome(ctx, rec.EffectKey, epoch, obs.Status, reason, "", "", true, now)) {
 			return
 		}
 		switch obs.Status {
@@ -834,7 +815,10 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 	}
 
 	lastNS, _, _ := d.store.GetRuntimeState(ctx, runtimeKeyRRLastNS)
-	ordered := orderFairRoundRobin(pending, lastNS)
+	ordered, err := orderFairRoundRobin(pending, lastNS)
+	if err != nil {
+		return rep, err
+	}
 	utcDay := now.Format("2006-01-02")
 	nsQuotaBlocked := make(map[string]bool)
 
@@ -875,24 +859,14 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 
 		// 2. Recheck live authorization at dispatch (C12, C14).
 		if err := d.authorizeStart(ctx, rec.Namespace, ec.Target.ID); err != nil {
-			reason := contract.ReasonOf(err)
-			if reason == "" {
-				reason = contract.ReasonUnauthorized
-			}
-			ok, _, cerr := d.commitTerminalAndNotify(ctx, rec, 0, contract.EffectFailed, reason, "", "", true, now, nil, nil, nil, false)
-			if cerr != nil {
-				rep.Errors = append(rep.Errors, cerr)
-				continue
-			}
-			if ok {
+			if d.failPendingTerminal(ctx, rec, now, contract.ReasonUnauthorized, err, nil, &rep) {
+				reason := contract.ReasonOf(err)
+				if reason == "" {
+					reason = contract.ReasonUnauthorized
+				}
 				_ = d.store.AppendAudit(ctx, contract.AuditRecord{
-					Namespace:  rec.Namespace,
-					Principal:  d.principal,
-					Action:     "dispatch_authz_denied",
-					SubjectKey: string(rec.EffectKey),
-					Reason:     reason,
-					Detail:     "live dispatch authorization check failed closed",
-					RecordedAt: now,
+					Namespace: rec.Namespace, Principal: d.principal, Action: "dispatch_authz_denied",
+					SubjectKey: string(rec.EffectKey), Reason: reason, Detail: "live dispatch authorization check failed closed", RecordedAt: now,
 				})
 				rep.DeniedAuthz++
 			}
@@ -935,16 +909,7 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 		// 4. Evaluate mandatory GuardPort immediately before dispatch (NEVER bypass!).
 		claimPins, allowed, guardEval, gerr := d.evaluateGuardIfRequired(ctx, rec, ec, now)
 		if gerr != nil {
-			reason := contract.ReasonOf(gerr)
-			if reason == "" {
-				reason = contract.ReasonCapabilityMissing
-			}
-			ok, _, cerr := d.commitTerminalAndNotify(ctx, rec, 0, contract.EffectFailed, reason, "", "", true, now, nil, nil, guardEval, false)
-			if cerr != nil {
-				rep.Errors = append(rep.Errors, cerr)
-				continue
-			}
-			if ok {
+			if d.failPendingTerminal(ctx, rec, now, contract.ReasonCapabilityMissing, gerr, guardEval, &rep) {
 				rep.BlockedGuard++
 			}
 			continue
@@ -954,28 +919,16 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 				rep.DeferredGuard++
 				rep.RepairRequests = append(rep.RepairRequests, guardEval.RepairRequests...)
 				d.notify(ctx, OutcomeNotice{
-					EffectKey:   rec.EffectKey,
-					RunKey:      rec.RunKey,
-					Namespace:   rec.Namespace,
-					StepID:      rec.StepID,
-					Iteration:   rec.Iteration,
-					Attempt:     rec.Attempt,
-					Status:      contract.EffectPending,
-					Reason:      guardEval.Reason,
-					GuardResult: guardEval,
-					ObservedAt:  now,
+					EffectKey: rec.EffectKey, RunKey: rec.RunKey, Namespace: rec.Namespace, StepID: rec.StepID,
+					Iteration: rec.Iteration, Attempt: rec.Attempt, Status: contract.EffectPending,
+					Reason: guardEval.Reason, GuardResult: guardEval, ObservedAt: now,
 				})
 			} else {
-				reason := contract.ReasonClaimRevoked
+				defErr := contract.NewError(contract.ErrKindDenied, contract.ReasonClaimRevoked, "")
 				if guardEval != nil && guardEval.Reason != "" {
-					reason = guardEval.Reason
+					defErr = contract.NewError(contract.ErrKindDenied, guardEval.Reason, "")
 				}
-				ok, _, cerr := d.commitTerminalAndNotify(ctx, rec, 0, contract.EffectFailed, reason, "", "", true, now, nil, nil, guardEval, false)
-				if cerr != nil {
-					rep.Errors = append(rep.Errors, cerr)
-					continue
-				}
-				if ok {
+				if d.failPendingTerminal(ctx, rec, now, contract.ReasonClaimRevoked, defErr, guardEval, &rep) {
 					rep.BlockedGuard++
 				}
 			}
@@ -985,14 +938,7 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 		// 5. Resolve executor & verify capability BEFORE reserving slots.
 		execAdapter, err := d.executors.ResolveExecutor(ec.Target)
 		if err != nil {
-			reason := contract.ReasonOf(err)
-			if reason == "" {
-				reason = contract.ReasonCapabilityMissing
-			}
-			_, _, cerr := d.commitTerminalAndNotify(ctx, rec, 0, contract.EffectFailed, reason, "", "", true, now, nil, nil, nil, false)
-			if cerr != nil {
-				rep.Errors = append(rep.Errors, cerr)
-			}
+			d.failPendingTerminal(ctx, rec, now, contract.ReasonCapabilityMissing, err, nil, &rep)
 			rep.Errors = append(rep.Errors, err)
 			continue
 		}
@@ -1075,16 +1021,7 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 
 		// 8. Handle Start failure strictly per Failure Window table (docs/operations.md, C07).
 		if contract.IsKind(serr, contract.ErrKindNotStarted) {
-			// Definitive proof nothing started on remote: release active slot and schedule
-			// deadline-bounded retry backoff (1s, 2s, 4s) on the same effect_key.
-			requeued, failed, _, rerr := d.requeueWithBackoff(ctx, rec, leaseEpoch, now)
-			if rerr != nil {
-				rep.Errors = append(rep.Errors, rerr)
-			} else if requeued {
-				rep.NotStarted++
-			} else if failed {
-				rep.ExpiredPending++
-			}
+			d.retryNotStarted(ctx, rec, leaseEpoch, now, &rep)
 			continue
 		}
 		if contract.IsKind(serr, contract.ErrKindInvalid) || contract.IsKind(serr, contract.ErrKindDenied) || contract.IsKind(serr, contract.ErrKindUnsupported) {
@@ -1112,14 +1049,7 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 					continue
 				}
 			} else if lerr != nil && contract.IsKind(lerr, contract.ErrKindNotStarted) {
-				requeued, failed, _, rerr := d.requeueWithBackoff(ctx, rec, leaseEpoch, now)
-				if rerr != nil {
-					rep.Errors = append(rep.Errors, rerr)
-				} else if requeued {
-					rep.NotStarted++
-				} else if failed {
-					rep.ExpiredPending++
-				}
+				d.retryNotStarted(ctx, rec, leaseEpoch, now, &rep)
 				continue
 			}
 		} else if caps.IdempotentStart {
@@ -1130,14 +1060,7 @@ func (d *Dispatcher) dispatchDueLocked(ctx context.Context, now time.Time) (Disp
 					continue
 				}
 			} else if serr2 != nil && contract.IsKind(serr2, contract.ErrKindNotStarted) {
-				requeued, failed, _, rerr := d.requeueWithBackoff(ctx, rec, leaseEpoch, now)
-				if rerr != nil {
-					rep.Errors = append(rep.Errors, rerr)
-				} else if requeued {
-					rep.NotStarted++
-				} else if failed {
-					rep.ExpiredPending++
-				}
+				d.retryNotStarted(ctx, rec, leaseEpoch, now, &rep)
 				continue
 			}
 		}
@@ -1189,52 +1112,33 @@ func (d *Dispatcher) ResolveUnknown(ctx context.Context, res contract.OperatorRe
 	}); err != nil {
 		return err
 	}
-	if rec.Status.IsTerminal() {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonLateAfterTerminal,
-			fmt.Sprintf("effect %s is already in immutable terminal state %q", rec.EffectKey, rec.Status))
+	ev := res.Evidence
+	ruIn := tadfari.ResolveUnknownIn{
+		RecTerminal: rec.Status.IsTerminal(), RecStatus: string(rec.Status), TargetStatus: res.TargetStatus,
+		HasEv: ev != nil,
 	}
-	if rec.Status != contract.EffectUnknown {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonInvalidTransition,
-			fmt.Sprintf("ResolveUnknown applies only to unknown effects, got status %q", rec.Status))
+	if ev != nil {
+		ruIn.EvVerified, ruIn.EvLevel, ruIn.HasReceiptRef = ev.Verified, string(ev.Level), ev.ReceiptRef != ""
+		ruIn.KeysMatch = ev.EffectKey == rec.EffectKey && ev.RunKey == rec.RunKey
+		ruIn.HandleMatch = rec.Handle == "" || ev.Handle == rec.Handle
+		ruIn.PolicyMatch = d.policyDigest == "" || ev.PolicyDigest == d.policyDigest
+		ruIn.HasCompletedAt, ruIn.ValidOutDigest = !ev.CompletedAt.IsZero(), contract.ValidateDigest(ev.OutputDigest) == nil
 	}
-
+	vRes, vErr := tadfari.TryValidateResolveUnknown(ruIn)
+	if vErr != nil || !vRes.Ok {
+		kind, rc, msg := contract.ErrKindInvalid, contract.ReasonCode(vRes.Reason), vRes.Message
+		if vErr != nil {
+			rc, msg = contract.ReasonInvalidTransition, vErr.Error()
+		} else {
+			kind = contract.ErrorKind(vRes.Kind)
+		}
+		return contract.NewError(kind, rc, msg)
+	}
 	targetStatus := contract.EffectStatus(res.TargetStatus)
 	var receiptRef string
 	var outDigest contract.Digest
-	switch targetStatus {
-	case contract.EffectAccepted:
-		ev := res.Evidence
-		if ev == nil || !ev.Verified || ev.Level != contract.VerifyAccepted || ev.ReceiptRef == "" {
-			return contract.NewError(contract.ErrKindDenied, contract.ReasonProofMissing,
-				"cannot resolve unknown effect to accepted without trusted verified evidence (free-form success override forbidden)")
-		}
-		if ev.EffectKey != rec.EffectKey || ev.RunKey != rec.RunKey {
-			return contract.NewError(contract.ErrKindDenied, contract.ReasonReceiptMismatch,
-				"operator resolution evidence effect/run key mismatch")
-		}
-		if rec.Handle != "" && ev.Handle != rec.Handle {
-			return contract.NewError(contract.ErrKindDenied, contract.ReasonReceiptMismatch,
-				"operator resolution evidence handle mismatch")
-		}
-		if d.policyDigest != "" && ev.PolicyDigest != d.policyDigest {
-			return contract.NewError(contract.ErrKindDenied, contract.ReasonReceiptMismatch,
-				"operator resolution evidence policy_digest mismatch")
-		}
-		if ev.CompletedAt.IsZero() {
-			return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidTimestamp,
-				"operator resolution evidence requires non-zero completed_at")
-		}
-		if err := contract.ValidateDigest(ev.OutputDigest); err != nil {
-			return err
-		}
-		receiptRef = ev.ReceiptRef
-		outDigest = ev.OutputDigest
-
-	case contract.EffectFailed, contract.EffectCancelled, contract.EffectRejected:
-		// Allowed audited terminal closure.
-	default:
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidTransition,
-			fmt.Sprintf("unsupported resolution target_status %q", res.TargetStatus))
+	if ev != nil && targetStatus == contract.EffectAccepted {
+		receiptRef, outDigest = ev.ReceiptRef, ev.OutputDigest
 	}
 
 	if err := d.store.CommitEffectOutcome(ctx, rec.EffectKey, 0, targetStatus, contract.ReasonOperatorResolution, receiptRef, outDigest, true, now); err != nil {
@@ -1388,23 +1292,15 @@ func (d *Dispatcher) notify(ctx context.Context, notice OutcomeNotice) {
 }
 
 func validateVerifiedEvidence(pins contract.Pins, ev contract.Evidence) error {
-	if !ev.Verified {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonProofInvalid, "executor evidence not verified")
+	pinsMatch := ev.EffectKey == pins.EffectKey && ev.RunKey == pins.RunKey && ev.Handle == pins.Handle
+	policyMatch := pins.PolicyDigest == "" || ev.PolicyDigest == pins.PolicyDigest
+	digestOK := pins.RequiredLevel != contract.VerifyAccepted || contract.ValidateDigest(ev.OutputDigest) == nil
+	aErr, fErr := tadfari.TryValidateVerifiedEvidence(ev.Verified, string(pins.RequiredLevel), string(ev.Level), pinsMatch, policyMatch, digestOK)
+	if fErr != nil {
+		return contract.WrapError(contract.ErrKindDenied, contract.ReasonProofInvalid, "validate evidence", fErr)
 	}
-	if pins.RequiredLevel == contract.VerifyAccepted && ev.Level != contract.VerifyAccepted {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonVerifyLevelLow,
-			fmt.Sprintf("evidence level %q insufficient for required level %q", ev.Level, pins.RequiredLevel))
-	}
-	if ev.EffectKey != pins.EffectKey || ev.RunKey != pins.RunKey || ev.Handle != pins.Handle {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonReceiptMismatch, "verified evidence identity pin mismatch")
-	}
-	if pins.PolicyDigest != "" && ev.PolicyDigest != pins.PolicyDigest {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonReceiptMismatch, "verified evidence policy digest mismatch")
-	}
-	if pins.RequiredLevel == contract.VerifyAccepted {
-		if err := contract.ValidateDigest(ev.OutputDigest); err != nil {
-			return contract.WrapError(contract.ErrKindDenied, contract.ReasonProofInvalid, "invalid evidence output digest", err)
-		}
+	if !aErr.Ok {
+		return contract.NewError(contract.ErrorKind(aErr.Kind), contract.ReasonCode(aErr.Reason), aErr.Message)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	tadfari "github.com/WillBeebe/eventum/internal/fari5wave4/tad"
 )
 
 // TimerSource is the authority source identifier used for internal timer.fired events.
@@ -268,26 +269,23 @@ func (s *Scheduler) updateMaxGeneration(ns string, kind contract.TimerKind, owne
 // For cron schedules, the initial due instant is strictly after act.After
 // (docs/conformance.md).
 func (s *Scheduler) ArmSchedule(ctx context.Context, act ScheduleActivation) (contract.TimerRecord, error) {
-	if s.store == nil {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "scheduler store must not be nil")
+	if err := contract.ValidateID(act.Namespace); err != nil && s.store != nil {
+		return contract.TimerRecord{}, err
+	}
+	hasCron := act.Spec.Cron != ""
+	aErr, fErr := tadfari.TryValidateArmScheduleFields(s.store != nil, act.Version, act.Spec.Zone, hasCron, act.Spec.At != "", string(act.Spec.Misfire), int64(act.Spec.CatchUpLimit))
+	if fErr != nil || !aErr.Ok {
+		msg := aErr.Message
+		if fErr != nil {
+			msg = fErr.Error()
+		}
+		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonCode(aErr.Reason), msg)
 	}
 	if err := contract.ValidateID(act.Namespace); err != nil {
 		return contract.TimerRecord{}, err
 	}
 	if err := contract.ValidateID(act.ScheduleID); err != nil {
 		return contract.TimerRecord{}, err
-	}
-	if act.Version == 0 {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, "schedule version must be >= 1")
-	}
-	if act.Spec.Zone != "UTC" {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidCron, fmt.Sprintf("schedule %q zone must be UTC, got %q", act.ScheduleID, act.Spec.Zone))
-	}
-
-	hasCron := act.Spec.Cron != ""
-	hasAt := act.Spec.At != ""
-	if hasCron == hasAt {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidCron, fmt.Sprintf("schedule %q must set exactly one of cron or at", act.ScheduleID))
 	}
 
 	ownerKey := ScheduleOwnerKey(act.ScheduleID, act.Version)
@@ -319,9 +317,6 @@ func (s *Scheduler) ArmSchedule(ctx context.Context, act ScheduleActivation) (co
 		misfire = act.Spec.Misfire
 		catchUpLimit = limit
 	} else {
-		if act.Spec.Misfire != "" || act.Spec.CatchUpLimit != 0 {
-			return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidCron, fmt.Sprintf("one-shot schedule %q must not set misfire or catch_up_limit", act.ScheduleID))
-		}
 		atTime, err := contract.ParseUTC(act.Spec.At)
 		if err != nil {
 			return contract.TimerRecord{}, err
@@ -380,20 +375,16 @@ func (s *Scheduler) CancelSchedule(ctx context.Context, namespace, scheduleID st
 // ArmOneShot arms or replaces a one-shot durable timer (deadline, retry, claim
 // expiry, or safety sweep) at dueAt with generation replacement.
 func (s *Scheduler) ArmOneShot(ctx context.Context, namespace string, kind contract.TimerKind, ownerKey string, generation uint64, dueAt time.Time, summary string) (contract.TimerRecord, error) {
-	if s.store == nil {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "scheduler store must not be nil")
+	aErr, fErr := tadfari.TryValidateArmOneshotFields(s.store != nil, string(kind), ownerKey == "", dueAt.IsZero())
+	if fErr != nil || !aErr.Ok {
+		rc, msg := contract.ReasonCode(aErr.Reason), aErr.Message
+		if fErr != nil {
+			rc, msg = contract.ReasonInvalidID, fErr.Error()
+		}
+		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, rc, msg)
 	}
 	if err := contract.ValidateID(namespace); err != nil {
 		return contract.TimerRecord{}, err
-	}
-	if !isValidTimerKind(kind) || kind == contract.TimerSchedule {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, fmt.Sprintf("ArmOneShot requires non-schedule TimerKind, got %q", kind))
-	}
-	if ownerKey == "" {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "timer owner_key must not be empty")
-	}
-	if dueAt.IsZero() {
-		return contract.TimerRecord{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidTimestamp, "timer due_at must be non-zero")
 	}
 
 	dueUTC := dueAt.UTC()
@@ -880,11 +871,6 @@ func BuildTimerFiredEvent(occ contract.ScheduledOccurrence) (contract.Event, err
 }
 
 func isValidTimerKind(k contract.TimerKind) bool {
-	switch k {
-	case contract.TimerSchedule, contract.TimerWorkflowEnd, contract.TimerStepEnd,
-		contract.TimerGuardEnd, contract.TimerRetry, contract.TimerClaimExpiry, contract.TimerSafetySweep:
-		return true
-	default:
-		return false
-	}
+	ok, err := tadfari.TryIsValidTimerKind(string(k))
+	return err == nil && ok
 }

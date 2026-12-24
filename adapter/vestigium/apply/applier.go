@@ -86,7 +86,7 @@ func New(cfg Config) (*Applier, error) {
 }
 
 // Capabilities reports the verified live capabilities of the pinned Vestigium
-// adapter with conditional apply enabled and honest revocation=false reporting.
+// adapter with conditional apply and native claim revocation enabled.
 func (a *Applier) Capabilities(ctx context.Context) (contract.ClaimCapabilities, error) {
 	return a.observer.Capabilities(ctx)
 }
@@ -405,7 +405,7 @@ func (a *Applier) prepareIntentInternal(ctx context.Context, req PrepareRequest)
 		out := &contract.ApplyOutcome{ApplyKey: applyKey, Status: contract.ApplyQuarantined, Reason: contract.ReasonOf(err), Message: err.Error()}
 		return contract.ApplyIntent{}, out, err
 	}
-	if reason, revokedID, isRevoked := checkRevokedBranch(req.ClaimID, curAncPins, revokedMap); isRevoked {
+	if reason, revokedID, isRevoked := checkRevokedBranch(vg, curTargetPin, curAncPins, revokedMap); isRevoked {
 		err := contract.NewError(contract.ErrKindDenied, contract.ReasonClaimRevoked,
 			fmt.Sprintf("claim %q revoked (%s)", revokedID, reason))
 		out := &contract.ApplyOutcome{ApplyKey: applyKey, Status: contract.ApplyQuarantined, Reason: contract.ReasonClaimRevoked, Message: err.Error()}

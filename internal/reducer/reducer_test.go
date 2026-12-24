@@ -2128,3 +2128,31 @@ func TestWorkflowReducer_DefinitionTargetDriftAndLateGuardIgnored(t *testing.T) 
 			dLateBlk.Ignored, dLateBlk.Reason, dLateBlk.NextState.Status, len(dLateBlk.DerivedEvents), err)
 	}
 }
+
+func TestRequiredStepBlockedOver256AfterLinksAndErrorPropagation(t *testing.T) {
+	// Blocking 3: >256 after links must chunk accurately without swallowing errors.
+	members := make(map[string]contract.MemberState, 270)
+	after := make([]string, 260)
+	for i := range after {
+		pid := fmt.Sprintf("opt-%03d", i)
+		after[i] = pid
+		st := contract.EffectAccepted
+		var rea contract.ReasonCode
+		if i == 259 {
+			st = contract.EffectFailed
+			rea = contract.ReasonFailed
+		}
+		members[pid] = contract.MemberState{StepID: pid, Optional: true, Status: st, Reason: rea}
+	}
+	members["req"] = contract.MemberState{StepID: "req", Optional: false, Status: contract.EffectPending}
+	stepMap := map[string]contract.StepSpec{"req": {ID: "req", After: after}}
+	reason, blocked, err := requiredStepBlockedByPredecessor(members, stepMap, []string{"req"})
+	if err != nil || !blocked || reason != contract.ReasonFailed {
+		t.Fatalf("expected predecessor failure at index 259 (>256 chunk), got reason=%s blocked=%v err=%v", reason, blocked, err)
+	}
+	// Error propagation: >128B reason must return an explicit error instead of "not blocked".
+	members["opt-000"] = contract.MemberState{StepID: "opt-000", Optional: true, Status: contract.EffectFailed, Reason: contract.ReasonCode(strings.Repeat("x", 129))}
+	if _, _, err := requiredStepBlockedByPredecessor(members, stepMap, []string{"req"}); err == nil {
+		t.Fatalf("expected explicit error from Fari cap violation, must not silently return not-blocked")
+	}
+}

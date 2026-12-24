@@ -1,0 +1,1935 @@
+fari 5
+
+export application eventum_review_maint_plan
+
+profile
+    name "eventum_review_maint_plan"
+    max_loop_steps 8388608
+    max_alloc_bytes 134217728
+    max_call_depth 32
+end
+
+export record MaintErr
+    ok: Bool
+    kind: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    message: Utf8<0, 256>
+end
+
+export record SlotEvalBranch
+    branch: Utf8<0, 32>
+    action: Utf8<0, 64>
+    state: Utf8<0, 64>
+    reason_code: Utf8<0, 64>
+    explanation: Utf8<0, 256>
+    needs_attention: Bool
+end
+
+export record ConfirmedLossDecision
+    branch: Utf8<0, 32>
+    action: Utf8<0, 64>
+    state: Utf8<0, 64>
+    reason_code: Utf8<0, 64>
+    explanation: Utf8<0, 256>
+    needs_attention: Bool
+    repair_reason_code: Utf8<0, 64>
+    repair_reason_ref: Utf8<0, 64>
+end
+
+export record SilentProbeDecision
+    action: Utf8<0, 64>
+    state: Utf8<0, 64>
+    reason_code: Utf8<0, 64>
+    explanation: Utf8<0, 256>
+    blocked_reason: Utf8<0, 128>
+    needs_attention: Bool
+    send_probe: Bool
+    new_probe_count: Int64
+    set_next_due: Bool
+    next_due_ns: Int64
+end
+
+export record RepairOutcomeDecision
+    action: Utf8<0, 64>
+    state: Utf8<0, 64>
+    reason_code: Utf8<0, 64>
+    explanation: Utf8<0, 256>
+    blocked_reason: Utf8<0, 256>
+    use_caller_explanation: Bool
+    use_caller_blocked: Bool
+    needs_attention: Bool
+    model_wake: Bool
+    applied: Bool
+end
+
+export record EvidenceAggOut
+    actual_executions: Int64
+    distinct_reviews: Int64
+    repeat_attestations: Int64
+    fenced_stale_verdicts: Int64
+    sig_total: Int64
+    sig_valid: Int64
+    sig_invalid: Int64
+end
+
+export record ClaimSnapItem
+    id: Utf8<0, 256>
+    revision: Int64
+    evidence_sha: Utf8<0, 128>
+    created_sec: Int64
+    created_nsec: Int64
+    expiry_sec: Int64
+    expiry_nsec: Int64
+    deps_sha: Utf8<0, 64>
+end
+
+export record NonFrontierAction
+    update: Bool
+    new_status: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    clear_waiters: Bool
+    record_superseded: Bool
+end
+
+export record RedriveCheckOut
+    ok: Bool
+    kind: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    message: Utf8<0, 256>
+end
+
+export record DagClosureOut
+    ok: Bool
+    bad_id: Utf8<0, 128>
+    ancestors: Seq<Bool, 0, 16384>
+end
+
+export record ReadyWavesOut
+    ok: Bool
+    wave_starts: Seq<Int64, 0, 128>
+    wave_lens: Seq<Int64, 0, 128>
+    wave_items: Seq<Utf8<0, 128>, 0, 128>
+end
+
+export record PinnedStepCheckIn
+    step_id: Utf8<0, 128>
+    member_found: Bool
+    member_target_id: Utf8<0, 128>
+    target_id: Utf8<0, 128>
+    member_target_ver: Utf8<0, 128>
+    target_pipeline: Utf8<0, 128>
+    member_content_dig: Utf8<0, 128>
+    target_content_dig: Utf8<0, 128>
+end
+
+# ---------------------------------------------------------------------------
+# Basic Helpers
+# ---------------------------------------------------------------------------
+
+pure fn ok_m() -> MaintErr
+    MaintErr { ok: true, kind: "", reason: "", message: "" }
+end
+
+pure fn err_m(kind: Utf8<0, 32>, reason: Utf8<0, 64>, msg: Utf8<0, 256>) -> MaintErr
+    MaintErr { ok: false, kind: kind, reason: reason, message: msg }
+end
+
+pure fn concat_256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match r
+        Ok(v) -> v
+        Err(_) -> a
+    end
+end
+
+pure fn slice_256(s: Utf8<0, 256>, lo: UInt64, hi: UInt64) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(lo, hi)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn append_s64_8(xs: Seq<Utf8<0, 64>, 0, 8>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 8>
+    let r: Result<Seq<Utf8<0, 64>, 0, 8>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_s128_128(xs: Seq<Utf8<0, 128>, 0, 128>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let r: Result<Seq<Utf8<0, 128>, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_s256_2048(xs: Seq<Utf8<0, 256>, 0, 2048>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 2048>
+    let r: Result<Seq<Utf8<0, 256>, 0, 2048>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn set_add_256_4096(s: Set<Utf8<0, 256>, 4096>, x: Utf8<0, 256>) -> Set<Utf8<0, 256>, 4096>
+    let r: Result<Set<Utf8<0, 256>, 4096>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+pure fn append_s512_2049(xs: Seq<Utf8<0, 512>, 0, 2049>, v: Utf8<0, 512>) -> Seq<Utf8<0, 512>, 0, 2049>
+    let r: Result<Seq<Utf8<0, 512>, 0, 2049>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn set_add_512_4098(s: Set<Utf8<0, 512>, 4098>, x: Utf8<0, 512>) -> Set<Utf8<0, 512>, 4098>
+    let r: Result<Set<Utf8<0, 512>, 4098>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+pure fn map_put_sig_4096(m: Map<Utf8<0, 256>, Utf8<0, 32>, 4096>, k: Utf8<0, 256>, v: Utf8<0, 32>) -> Map<Utf8<0, 256>, Utf8<0, 32>, 4096>
+    let r: Result<Map<Utf8<0, 256>, Utf8<0, 32>, 4096>, Unit> = m.put(k, v)
+    match r
+        Ok(out) -> out
+        Err(_) -> m
+    end
+end
+
+pure fn cmp_s512(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Int8
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na < nb then na else nb end
+    repeat max_iters 513 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= lim then
+            if na < nb then break -1i8 else if na > nb then break 1i8 else break 0i8 end end
+        end
+        let ba: UInt8 = a.byte_at(ci).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(ci).unwrap_or(0u8)
+        if ba < bb then break -1i8 end
+        if ba > bb then break 1i8 end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_claim_snap_id(a: ClaimSnapItem, b: ClaimSnapItem) -> Int8
+    cmp_s256(a.id, b.id)
+end
+
+pure fn append_s256_64(xs: Seq<Utf8<0, 256>, 0, 64>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 64>
+    let r: Result<Seq<Utf8<0, 256>, 0, 64>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i64_128(xs: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+    let r: Result<Seq<Int64, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn append_bool_16384(xs: Seq<Bool, 0, 16384>, v: Bool) -> Seq<Bool, 0, 16384>
+    let r: Result<Seq<Bool, 0, 16384>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn set_add_128(s: Set<Utf8<0, 128>, 512>, x: Utf8<0, 128>) -> Set<Utf8<0, 128>, 512>
+    let r: Result<Set<Utf8<0, 128>, 512>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+pure fn str_eq(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Bool
+    let na: UInt64 = a.byte_len()
+    if na != b.byte_len() then
+        return false
+    end
+    repeat max_iters 513 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= na then
+            break true
+        end
+        if a.byte_at(ci).unwrap_or(0u8) != b.byte_at(ci).unwrap_or(0u8) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_s256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Int8
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na < nb then na else nb end
+    repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= lim then
+            if na < nb then break -1i8 else if na > nb then break 1i8 else break 0i8 end end
+        end
+        let ba: UInt8 = a.byte_at(ci).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(ci).unwrap_or(0u8)
+        if ba < bb then break -1i8 end
+        if ba > bb then break 1i8 end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn cmp_s128(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Int8
+    cmp_s256(a, b)
+end
+
+# ---------------------------------------------------------------------------
+# Section 1: ReviewWatch Obligation Policy Engine
+# ---------------------------------------------------------------------------
+
+export pure fn is_active_job_status(st: Utf8<0, 64>) -> Bool
+    str_eq(st, "queued") || str_eq(st, "running") || str_eq(st, "waiting_dependency")
+end
+
+export pure fn is_terminal_assignment_loss(
+    has_assign: Bool,
+    loss_conf: Bool,
+    rel_conf: Bool,
+    rev_conf: Bool,
+    assign_state: Utf8<0, 64>,
+    has_job: Bool,
+    job_loss_conf: Bool
+) -> Bool
+    if has_assign then
+        let a_lost: Bool = loss_conf || rel_conf || rev_conf || str_eq(assign_state, "lost") || str_eq(assign_state, "released") || str_eq(assign_state, "revoked")
+        if a_lost then
+            return true
+        end
+    end
+    has_job && job_loss_conf
+end
+
+export pure fn has_active_dissent(decisions: Seq<Utf8<0, 64>, 0, 129>, approves: Seq<Bool, 0, 129>) -> Bool
+    let n: UInt64 = decisions.len()
+    repeat max_iters 130 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        let d: Utf8<0, 64> = decisions.get(ci).unwrap_or("")
+        let ap: Bool = approves.get(ci).unwrap_or(false)
+        if str_eq(d, "dissent") || str_eq(d, "early_reject") || !ap then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn has_valid_approval(decisions: Seq<Utf8<0, 64>, 0, 129>, approves: Seq<Bool, 0, 129>, sig_statuses: Seq<Utf8<0, 32>, 0, 130>) -> Bool
+    let n: UInt64 = decisions.len()
+    repeat max_iters 130 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        let d: Utf8<0, 64> = decisions.get(ci).unwrap_or("")
+        let ap: Bool = approves.get(ci).unwrap_or(false)
+        let sig: Utf8<0, 32> = sig_statuses.get(ci).unwrap_or("")
+        if ap && !str_eq(d, "dissent") && !str_eq(d, "revoke") && !str_eq(sig, "invalid") then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn safety_hold_reason_code(rev_count: Int64, sig_statuses: Seq<Utf8<0, 32>, 0, 130>) -> Utf8<0, 64>
+    if rev_count > 0i64 then
+        return "claim_revoked"
+    end
+    let n: UInt64 = sig_statuses.len()
+    let has_inv: Bool = repeat max_iters 131 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        if str_eq(sig_statuses.get(ci).unwrap_or(""), "invalid") then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+    if has_inv then
+        return "proof_invalid"
+    end
+    "rejected"
+end
+
+export pure fn subject_superseded(
+    has_cur_swarm: Bool,
+    cur_gen: UInt64,
+    cur_art: Utf8<0, 512>,
+    has_cur_deps: Bool,
+    cur_deps_sha: Utf8<0, 64>,
+    next_gen: UInt64,
+    next_art: Utf8<0, 512>,
+    has_next_deps: Bool,
+    next_deps_sha: Utf8<0, 64>
+) -> Bool
+    if !has_cur_swarm then
+        return false
+    end
+    if next_gen > cur_gen then
+        return true
+    end
+    if cur_art.byte_len() > 0u64 && next_art.byte_len() > 0u64 && !str_eq(next_art, cur_art) && next_gen >= cur_gen then
+        return true
+    end
+    if has_cur_deps && has_next_deps && next_gen >= cur_gen && !str_eq(cur_deps_sha, next_deps_sha) then
+        return true
+    end
+    false
+end
+
+export pure fn is_older_subject(cur_gen: UInt64, next_gen: UInt64) -> Bool
+    cur_gen != 0u64 && next_gen != 0u64 && next_gen < cur_gen
+end
+
+export pure fn classify_slot_evaluation(
+    has_incidents: Bool,
+    cur_state: Utf8<0, 64>,
+    req_witness: Bool,
+    req_quorum: Bool,
+    has_safety_hold: Bool,
+    safety_reason: Utf8<0, 64>,
+    terminal_or_sat: Bool,
+    follow_job: Bool,
+    terminal_loss: Bool
+) -> SlotEvalBranch
+    if has_incidents || str_eq(cur_state, "incident_opened") then
+        return SlotEvalBranch {
+            branch: "incident", action: "open_incident", state: "incident_opened",
+            reason_code: "late_after_terminal",
+            explanation: "dissent or revocation arrived after stage settlement; incident recorded without rewriting history",
+            needs_attention: true
+        }
+    end
+    if !req_witness && !req_quorum then
+        return SlotEvalBranch {
+            branch: "unwitnessed", action: "noop_unwitnessed", state: "noop_unwitnessed",
+            reason_code: "", explanation: "subject does not require witness or quorum", needs_attention: false
+        }
+    end
+    if has_safety_hold then
+        return SlotEvalBranch {
+            branch: "safety_hold", action: "safety_hold", state: "safety_hold",
+            reason_code: safety_reason,
+            explanation: "preserved safety hold due to dissent, revocation, quorum rejection, or invalid signature",
+            needs_attention: true
+        }
+    end
+    if terminal_or_sat then
+        return SlotEvalBranch {
+            branch: "terminal", action: "noop_terminal", state: "noop_terminal",
+            reason_code: "",
+            explanation: "valid verdict or terminal stage state satisfied; no wake or repair permitted",
+            needs_attention: false
+        }
+    end
+    if follow_job then
+        return SlotEvalBranch {
+            branch: "follow_job", action: "follow_job", state: "follow_job",
+            reason_code: "waiting_dependency",
+            explanation: "following active BuildBroker job with zero model wakes",
+            needs_attention: false
+        }
+    end
+    if terminal_loss then
+        return SlotEvalBranch {
+            branch: "confirmed_loss", action: "", state: "", reason_code: "", explanation: "", needs_attention: false
+        }
+    end
+    SlotEvalBranch {
+        branch: "silent", action: "", state: "", reason_code: "", explanation: "", needs_attention: false
+    }
+end
+
+export pure fn eval_confirmed_loss_guard(
+    exited_after_verdict: Bool,
+    has_valid_app: Bool,
+    guided_pin: Bool,
+    has_pinned_rev: Bool,
+    allows_sub: Bool,
+    epoch: UInt64,
+    has_assign_id: Bool,
+    rel_conf: Bool,
+    rev_conf: Bool
+) -> ConfirmedLossDecision
+    if exited_after_verdict && has_valid_app then
+        return ConfirmedLossDecision {
+            branch: "return", action: "noop_terminal", state: "noop_terminal", reason_code: "",
+            explanation: "worker process exited after valid verdict; verdict preserved",
+            needs_attention: false, repair_reason_code: "", repair_reason_ref: ""
+        }
+    end
+    if guided_pin || has_pinned_rev || !allows_sub then
+        return ConfirmedLossDecision {
+            branch: "return", action: "blocked_substitution_policy", state: "needs_attention", reason_code: "policy_widening",
+            explanation: "slot policy forbids automatic substitution (guided or pinned reviewer)",
+            needs_attention: true, repair_reason_code: "", repair_reason_ref: ""
+        }
+    end
+    if epoch == 0u64 || !has_assign_id then
+        return ConfirmedLossDecision {
+            branch: "return", action: "blocked_missing_precondition", state: "needs_attention", reason_code: "precondition_required",
+            explanation: "confirmed assignment loss missing mandatory CAS preconditions (expected_epoch and expected_assignment)",
+            needs_attention: true, repair_reason_code: "", repair_reason_ref: ""
+        }
+    end
+    let r_code: Utf8<0, 64> = if rel_conf then "explicit_release" else if rev_conf then "authorized_revocation" else "confirmed_terminal_loss" end end
+    let r_ref: Utf8<0, 64> = if rel_conf then "confirmed_explicit_release" else if rev_conf then "confirmed_authorized_revocation" else "confirmed_terminal_loss" end end
+    ConfirmedLossDecision {
+        branch: "proceed", action: "", state: "", reason_code: "", explanation: "",
+        needs_attention: false, repair_reason_code: r_code, repair_reason_ref: r_ref
+    }
+end
+
+export pure fn eval_silent_probe_step(
+    has_ref: Bool,
+    ref_ns: Int64,
+    now_ns: Int64,
+    has_next_probe: Bool,
+    next_probe_ns: Int64,
+    probe_init_ns: Int64,
+    probe_count: Int64,
+    max_probes: Int64,
+    backoff_mult: Int64
+) -> SilentProbeDecision
+    if has_ref && now_ns < ref_ns then
+        return SilentProbeDecision {
+            action: "clock_regression_hold", state: "probe_scheduled", reason_code: "clock_regression",
+            explanation: "injected clock behind last observed progress; preserving probe budget",
+            blocked_reason: "", needs_attention: false, send_probe: false,
+            new_probe_count: probe_count, set_next_due: false, next_due_ns: 0i64
+        }
+    end
+    let due_ns: Int64 = if has_next_probe then next_probe_ns else ref_ns + probe_init_ns end
+    if now_ns < due_ns then
+        return SilentProbeDecision {
+            action: "wait_probe_window", state: "probe_scheduled", reason_code: "",
+            explanation: "awaiting next backoff check without swapping reviewer",
+            blocked_reason: "", needs_attention: false, send_probe: false,
+            new_probe_count: probe_count, set_next_due: !has_next_probe, next_due_ns: due_ns
+        }
+    end
+    if probe_count < max_probes then
+        let probe_num: Int64 = probe_count + 1i64
+        let backoff: Int64 = repeat max_iters 32 with i: Int64 = 1i64, cur_b: Int64 = probe_init_ns
+            let ci: Int64 = i
+            let cb: Int64 = cur_b
+            if ci >= probe_num then
+                break cb
+            end
+            continue(ci + 1i64, cb * backoff_mult)
+        end
+        return SilentProbeDecision {
+            action: "probe_sent", state: "probe_scheduled", reason_code: "",
+            explanation: "sent deduplicated probe; elapsed time never authorizes reviewer swap",
+            blocked_reason: "", needs_attention: false, send_probe: true,
+            new_probe_count: probe_num, set_next_due: true, next_due_ns: now_ns + backoff
+        }
+    end
+    SilentProbeDecision {
+        action: "needs_attention_silence", state: "needs_attention", reason_code: "deadline_exceeded",
+        explanation: "bounded probe budget exhausted on silent assignment; time alone never swaps reviewers",
+        blocked_reason: "silent_assignment_probe_budget_exhausted_time_never_authorizes_swap",
+        needs_attention: true, send_probe: false, new_probe_count: probe_count,
+        set_next_due: false, next_due_ns: 0i64
+    }
+end
+
+export pure fn classify_repair_outcome(
+    outcome: Utf8<0, 64>,
+    slot_status: Utf8<0, 64>,
+    has_safety_hold: Bool,
+    safety_reason: Utf8<0, 64>,
+    has_blocked_reason: Bool,
+    has_wake_hook: Bool
+) -> RepairOutcomeDecision
+    if str_eq(outcome, "applied") then
+        return RepairOutcomeDecision {
+            action: "repair_applied", state: "repair_pending", reason_code: "",
+            explanation: "repaired slot safely", blocked_reason: "",
+            use_caller_explanation: false, use_caller_blocked: false,
+            needs_attention: false, model_wake: has_wake_hook, applied: true
+        }
+    end
+    if str_eq(outcome, "already_filled") then
+        if has_safety_hold then
+            return RepairOutcomeDecision {
+                action: "safety_hold", state: "safety_hold", reason_code: safety_reason,
+                explanation: "preserved safety hold after destination reported slot already filled",
+                blocked_reason: "safety hold active",
+                use_caller_explanation: false, use_caller_blocked: false,
+                needs_attention: true, model_wake: false, applied: false
+            }
+        end
+        return RepairOutcomeDecision {
+            action: "repair_already_filled", state: "noop_terminal", reason_code: "",
+            explanation: "slot already filled cleanly at destination; preserved existing outcome",
+            blocked_reason: "",
+            use_caller_explanation: false, use_caller_blocked: false,
+            needs_attention: false, model_wake: false, applied: false
+        }
+    end
+    if str_eq(outcome, "superseded") then
+        return RepairOutcomeDecision {
+            action: "repair_superseded", state: "superseded", reason_code: "stale_epoch",
+            explanation: "repair superseded by newer epoch or subject", blocked_reason: "",
+            use_caller_explanation: has_blocked_reason, use_caller_blocked: false,
+            needs_attention: false, model_wake: false, applied: false
+        }
+    end
+    if str_eq(slot_status, "dissent_held") || str_eq(slot_status, "revoked") || has_safety_hold then
+        return RepairOutcomeDecision {
+            action: "safety_hold", state: "safety_hold", reason_code: safety_reason,
+            explanation: "repair blocked due to active dissent or revocation safety hold",
+            blocked_reason: "safety hold active",
+            use_caller_explanation: has_blocked_reason, use_caller_blocked: false,
+            needs_attention: true, model_wake: false, applied: false
+        }
+    end
+    RepairOutcomeDecision {
+        action: "repair_blocked", state: "needs_attention", reason_code: "rejected",
+        explanation: "repair blocked at destination", blocked_reason: "repair blocked at destination",
+        use_caller_explanation: has_blocked_reason, use_caller_blocked: has_blocked_reason,
+        needs_attention: true, model_wake: false, applied: false
+    }
+end
+
+export pure fn build_attention_next_action(state: Utf8<0, 64>) -> Utf8<0, 128>
+    if str_eq(state, "safety_hold") then
+        return "operator_or_new_fix_required_for_dissent_or_revocation"
+    end
+    if str_eq(state, "incident_opened") then
+        return "investigate_post_settlement_dissent_incident"
+    end
+    "inspect_silent_or_blocked_assignment"
+end
+
+pure fn count_distinct_256(xs: Seq<Utf8<0, 256>, 0, 4096>) -> Int64
+    let n: UInt64 = xs.len()
+    let init_s: Set<Utf8<0, 256>, 4096> = set_new<Utf8<0, 256>, 4096>()
+    let s: Set<Utf8<0, 256>, 4096> = repeat max_iters 4097 with i: UInt64 = 0u64, acc: Set<Utf8<0, 256>, 4096> = init_s
+        let ci: UInt64 = i
+        let cacc: Set<Utf8<0, 256>, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        continue(ci + 1u64, set_add_256_4096(cacc, xs.get(ci).unwrap_or("")))
+    end
+    s.len() as Int64
+end
+
+export pure fn aggregate_evidence_counts(
+    exec_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    hist_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    repeat_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    fenced_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    sig_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    sig_statuses: Seq<Utf8<0, 32>, 0, 4098>
+) -> EvidenceAggOut
+    let ns: UInt64 = sig_ids.len()
+    let init_m: Map<Utf8<0, 256>, Utf8<0, 32>, 4096> = map_new<Utf8<0, 256>, Utf8<0, 32>, 4096>()
+    let sm: Map<Utf8<0, 256>, Utf8<0, 32>, 4096> = repeat max_iters 4097 with i: UInt64 = 0u64, cm: Map<Utf8<0, 256>, Utf8<0, 32>, 4096> = init_m
+        let ci: UInt64 = i
+        let cur_m: Map<Utf8<0, 256>, Utf8<0, 32>, 4096> = cm
+        if ci >= ns then
+            break cur_m
+        end
+        continue(ci + 1u64, map_put_sig_4096(cur_m, sig_ids.get(ci).unwrap_or(""), sig_statuses.get(ci).unwrap_or("")))
+    end
+    let ents: Seq<(Utf8<0, 256>, Utf8<0, 32>), 0, 4096> = sm.entries()
+    let ne: UInt64 = ents.len()
+    let tally: (Int64, Int64) = repeat max_iters 4097 with i: UInt64 = 0u64, v: Int64 = 0i64, inv: Int64 = 0i64
+        let ci: UInt64 = i
+        let cv: Int64 = v
+        let cinv: Int64 = inv
+        if ci >= ne then
+            break (cv, cinv)
+        end
+        let st: Utf8<0, 32> = ents.get(ci).unwrap_or(("", "")).1
+        let nv: Int64 = if str_eq(st, "valid") then cv + 1i64 else cv end
+        let ninv: Int64 = if str_eq(st, "invalid") then cinv + 1i64 else cinv end
+        continue(ci + 1u64, nv, ninv)
+    end
+    EvidenceAggOut {
+        actual_executions: count_distinct_256(exec_ids),
+        distinct_reviews: count_distinct_256(hist_ids),
+        repeat_attestations: count_distinct_256(repeat_ids),
+        fenced_stale_verdicts: count_distinct_256(fenced_ids),
+        sig_total: ne as Int64,
+        sig_valid: tally.0,
+        sig_invalid: tally.1
+    }
+end
+
+# ---------------------------------------------------------------------------
+# Section 2: Selective Maintenance Planner (Quarantine, Rollback, Edges, Waiters)
+# ---------------------------------------------------------------------------
+
+export pure fn compute_quarantined_set(
+    claim_ids: Seq<Utf8<0, 256>, 0, 2048>,
+    revoked_flags: Seq<Bool, 0, 2048>,
+    dep_src: Seq<Utf8<0, 256>, 0, 16384>,
+    dep_dst: Seq<Utf8<0, 256>, 0, 16384>,
+    queue_revoked_ids: Seq<Utf8<0, 256>, 0, 2048>
+) -> Seq<Utf8<0, 256>, 0, 2048>
+    let nc: UInt64 = claim_ids.len()
+    let nqr: UInt64 = queue_revoked_ids.len()
+    let nd: UInt64 = dep_src.len()
+    let init_s: Set<Utf8<0, 256>, 4096> = set_new<Utf8<0, 256>, 4096>()
+    let s1: Set<Utf8<0, 256>, 4096> = repeat max_iters 2049 with i: UInt64 = 0u64, s: Set<Utf8<0, 256>, 4096> = init_s
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 256>, 4096> = s
+        if ci >= nc then
+            break cs
+        end
+        if revoked_flags.get(ci).unwrap_or(false) then
+            continue(ci + 1u64, set_add_256_4096(cs, claim_ids.get(ci).unwrap_or("")))
+        else
+            continue(ci + 1u64, cs)
+        end
+    end
+    let s2: Set<Utf8<0, 256>, 4096> = repeat max_iters 2049 with i: UInt64 = 0u64, s: Set<Utf8<0, 256>, 4096> = s1
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 256>, 4096> = s
+        if ci >= nqr then
+            break cs
+        end
+        continue(ci + 1u64, set_add_256_4096(cs, queue_revoked_ids.get(ci).unwrap_or("")))
+    end
+    if s2.len() == 0u64 then
+        return []
+    end
+    # Fixed-point downstream propagation: if dep_dst[e] is quarantined, dep_src[e] becomes quarantined
+    let fp: Set<Utf8<0, 256>, 4096> = repeat max_iters 2049 with round: UInt64 = 0u64, s: Set<Utf8<0, 256>, 4096> = s2
+        let cr: UInt64 = round
+        let cs: Set<Utf8<0, 256>, 4096> = s
+        let step: (Bool, Set<Utf8<0, 256>, 4096>) = repeat max_iters 16385 with e: UInt64 = 0u64, chg: Bool = false, ns: Set<Utf8<0, 256>, 4096> = cs
+            let ce: UInt64 = e
+            let cchg: Bool = chg
+            let cns: Set<Utf8<0, 256>, 4096> = ns
+            if ce >= nd then
+                break (cchg, cns)
+            end
+            let src: Utf8<0, 256> = dep_src.get(ce).unwrap_or("")
+            let dst: Utf8<0, 256> = dep_dst.get(ce).unwrap_or("")
+            if cns.has(dst) && !cns.has(src) then
+                continue(ce + 1u64, true, set_add_256_4096(cns, src))
+            else
+                continue(ce + 1u64, cchg, cns)
+            end
+        end
+        if !step.0 then
+            break step.1
+        end
+        continue(cr + 1u64, step.1)
+    end
+    let init_o: Seq<Utf8<0, 256>, 0, 2048> = []
+    let out: Seq<Utf8<0, 256>, 0, 2048> = repeat max_iters 2049 with i: UInt64 = 0u64, acc: Seq<Utf8<0, 256>, 0, 2048> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<Utf8<0, 256>, 0, 2048> = acc
+        if ci >= nc then
+            break cacc
+        end
+        let cid: Utf8<0, 256> = claim_ids.get(ci).unwrap_or("")
+        if fp.has(cid) then
+            continue(ci + 1u64, append_s256_2048(cacc, cid))
+        else
+            continue(ci + 1u64, cacc)
+        end
+    end
+    out.sort(cmp_s256)
+end
+
+export pure fn check_persisted_rollback(prev_claims: Seq<ClaimSnapItem, 0, 2048>, cur_claims: Seq<ClaimSnapItem, 0, 2048>) -> MaintErr
+    let np: UInt64 = prev_claims.len()
+    let nc: UInt64 = cur_claims.len()
+    let cur_sorted: Seq<ClaimSnapItem, 0, 2048> = cur_claims.sort(cmp_claim_snap_id)
+    let empty_claim: ClaimSnapItem = ClaimSnapItem { id: "", revision: 0i64, evidence_sha: "", created_sec: 0i64, created_nsec: 0i64, expiry_sec: 0i64, expiry_nsec: 0i64, deps_sha: "" }
+    repeat max_iters 2049 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= np then
+            break ok_m()
+        end
+        let pc: ClaimSnapItem = prev_claims.get(ci).unwrap_or(empty_claim)
+        let found: (Bool, ClaimSnapItem) = repeat max_iters 16 with lo: UInt64 = 0u64, hi: UInt64 = nc
+            let clo: UInt64 = lo
+            let chi: UInt64 = hi
+            if clo >= chi then
+                break (false, empty_claim)
+            end
+            let mid: UInt64 = clo + (chi - clo) / 2u64
+            let cc: ClaimSnapItem = cur_sorted.get(mid).unwrap_or(empty_claim)
+            let ord: Int8 = cmp_s256(cc.id, pc.id)
+            if ord == 0i8 then
+                break (true, cc)
+            end
+            if ord < 0i8 then
+                continue(mid + 1u64, chi)
+            else
+                continue(clo, mid)
+            end
+        end
+        if !found.0 then
+            break err_m("conflict", "graph_rollback", concat_256("claim disappeared without explicit new epoch: ", pc.id))
+        end
+        let cc: ClaimSnapItem = found.1
+        if cc.revision < pc.revision then
+            break err_m("conflict", "graph_rollback", concat_256("claim revision rolled back: ", pc.id))
+        end
+        let mutated: Bool = cc.revision == pc.revision && (!str_eq(cc.evidence_sha, pc.evidence_sha) || cc.created_sec != pc.created_sec || cc.created_nsec != pc.created_nsec || cc.expiry_sec != pc.expiry_sec || cc.expiry_nsec != pc.expiry_nsec || !str_eq(cc.deps_sha, pc.deps_sha))
+        if mutated then
+            break err_m("conflict", "graph_rollback", concat_256("claim mutated at unchanged revision: ", pc.id))
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn compute_earliest_future_expiry(
+    revoked_flags: Seq<Bool, 0, 2048>,
+    expired_flags: Seq<Bool, 0, 2048>,
+    has_expiry: Seq<Bool, 0, 2048>,
+    exp_secs: Seq<Int64, 0, 2048>,
+    exp_nsecs: Seq<Int64, 0, 2048>,
+    now_sec: Int64,
+    now_nsec: Int64
+) -> (Bool, Int64, Int64)
+    let n: UInt64 = has_expiry.len()
+    repeat max_iters 2049 with i: UInt64 = 0u64, found: Bool = false, bs: Int64 = 0i64, bns: Int64 = 0i64
+        let ci: UInt64 = i
+        let cf: Bool = found
+        let cbs: Int64 = bs
+        let cbns: Int64 = bns
+        if ci >= n then
+            break (cf, cbs, cbns)
+        end
+        let skip: Bool = revoked_flags.get(ci).unwrap_or(false) || expired_flags.get(ci).unwrap_or(false) || !has_expiry.get(ci).unwrap_or(false)
+        let es: Int64 = exp_secs.get(ci).unwrap_or(0i64)
+        let ens: Int64 = exp_nsecs.get(ci).unwrap_or(0i64)
+        let after_now: Bool = es > now_sec || (es == now_sec && ens > now_nsec)
+        let better: Bool = !skip && after_now && (!cf || es < cbs || (es == cbs && ens < cbns))
+        if better then
+            continue(ci + 1u64, true, es, ens)
+        else
+            continue(ci + 1u64, cf, cbs, cbns)
+        end
+    end
+end
+
+export pure fn compute_edge_topics(
+    seen: Bool,
+    cur_revoked: Bool,
+    cur_rev: Int64,
+    cur_stale: Bool,
+    cur_expired: Bool,
+    cur_rfp: Utf8<0, 128>,
+    prev_revoked: Bool,
+    prev_rev: Int64,
+    prev_stale: Bool,
+    prev_expired: Bool,
+    prev_rfp: Utf8<0, 128>
+) -> Seq<Utf8<0, 64>, 0, 8>
+    let t0: Seq<Utf8<0, 64>, 0, 8> = []
+    let t1: Seq<Utf8<0, 64>, 0, 8> = if cur_revoked && (!seen || !prev_revoked) then append_s64_8(t0, "vestigium.claim.revoked") else t0 end
+    let t2: Seq<Utf8<0, 64>, 0, 8> = if seen && cur_rev > prev_rev then append_s64_8(t1, "vestigium.claim.revised") else t1 end
+    let t3: Seq<Utf8<0, 64>, 0, 8> = if seen && prev_stale && !cur_stale && !cur_expired && !cur_revoked then append_s64_8(t2, "vestigium.claim.refreshed") else t2 end
+    let t4: Seq<Utf8<0, 64>, 0, 8> = if cur_expired && (!seen || !prev_expired) then append_s64_8(t3, "vestigium.claim.expired") else t3 end
+    if cur_stale && !cur_revoked && (!seen || !prev_stale || !str_eq(cur_rfp, prev_rfp)) then
+        return append_s64_8(t4, "vestigium.claim.stale")
+    end
+    t4
+end
+
+export pure fn merge_waiters(existing: Seq<Utf8<0, 512>, 0, 2049>, add: Seq<Utf8<0, 512>, 0, 2049>) -> Seq<Utf8<0, 512>, 0, 2049>
+    let n1: UInt64 = existing.len()
+    let n2: UInt64 = add.len()
+    let init_s: Set<Utf8<0, 512>, 4098> = set_new<Utf8<0, 512>, 4098>()
+    let s1: Set<Utf8<0, 512>, 4098> = repeat max_iters 2050 with i: UInt64 = 0u64, s: Set<Utf8<0, 512>, 4098> = init_s
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 512>, 4098> = s
+        if ci >= n1 then
+            break cs
+        end
+        let w: Utf8<0, 512> = existing.get(ci).unwrap_or("")
+        if w.byte_len() > 0u64 then continue(ci + 1u64, set_add_512_4098(cs, w)) else continue(ci + 1u64, cs) end
+    end
+    let s2: Set<Utf8<0, 512>, 4098> = repeat max_iters 2050 with i: UInt64 = 0u64, s: Set<Utf8<0, 512>, 4098> = s1
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 512>, 4098> = s
+        if ci >= n2 then
+            break cs
+        end
+        let w: Utf8<0, 512> = add.get(ci).unwrap_or("")
+        if w.byte_len() > 0u64 then continue(ci + 1u64, set_add_512_4098(cs, w)) else continue(ci + 1u64, cs) end
+    end
+    let items: Seq<Utf8<0, 512>, 0, 4098> = s2.items()
+    let ni: UInt64 = items.len()
+    let init_o: Seq<Utf8<0, 512>, 0, 2049> = []
+    let out: Seq<Utf8<0, 512>, 0, 2049> = repeat max_iters 2050 with i: UInt64 = 0u64, acc: Seq<Utf8<0, 512>, 0, 2049> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<Utf8<0, 512>, 0, 2049> = acc
+        if ci >= ni then
+            break cacc
+        end
+        continue(ci + 1u64, append_s512_2049(cacc, items.get(ci).unwrap_or("")))
+    end
+    out.sort(cmp_s512)
+end
+
+export pure fn classify_non_frontier_repair(old_status: Utf8<0, 32>, claim_status: Utf8<0, 32>, has_waiters: Bool) -> NonFrontierAction
+    let reason: Utf8<0, 64> = if str_eq(claim_status, "quarantined") then "claim_revoked" else "superseded" end
+    let is_fresh: Bool = str_eq(claim_status, "fresh")
+    if str_eq(old_status, "desired") then
+        return NonFrontierAction { update: true, new_status: "superseded", reason: reason, clear_waiters: is_fresh, record_superseded: true }
+    end
+    if str_eq(old_status, "active") then
+        return NonFrontierAction { update: true, new_status: "supersedable", reason: reason, clear_waiters: is_fresh, record_superseded: false }
+    end
+    if (str_eq(old_status, "supersedable") || str_eq(old_status, "superseded")) && is_fresh && has_waiters then
+        return NonFrontierAction { update: true, new_status: old_status, reason: "", clear_waiters: true, record_superseded: false }
+    end
+    NonFrontierAction { update: false, new_status: old_status, reason: "", clear_waiters: false, record_superseded: false }
+end
+
+pure fn is_neg_repair_status(st: Utf8<0, 32>) -> Bool
+    str_eq(st, "failed") || str_eq(st, "rejected") || str_eq(st, "exhausted")
+end
+
+export record RedriveScanState
+    conflict: Bool
+    has_lat: Bool
+    lat_st: Utf8<0, 32>
+    lat_gen: UInt64
+    lat_s: Int64
+    lat_ns: Int64
+end
+
+export pure fn scan_redrive_chunk(
+    statuses: Seq<Utf8<0, 32>, 0, 4098>,
+    bind_digs: Seq<Utf8<0, 128>, 0, 4095>,
+    redrive_gens: Seq<UInt64, 0, 4095>,
+    upd_secs: Seq<Int64, 0, 4095>,
+    upd_nsecs: Seq<Int64, 0, 4095>,
+    target_bind: Utf8<0, 128>,
+    init_st: RedriveScanState
+) -> RedriveScanState
+    if init_st.conflict then
+        return init_st
+    end
+    let n: UInt64 = statuses.len()
+    let scan: (Bool, Bool, Utf8<0, 32>, UInt64, Int64, Int64) = repeat max_iters 4099 with i: UInt64 = 0u64, conflict: Bool = init_st.conflict, has_lat: Bool = init_st.has_lat, lat_st: Utf8<0, 32> = init_st.lat_st, lat_gen: UInt64 = init_st.lat_gen, lat_s: Int64 = init_st.lat_s, lat_ns: Int64 = init_st.lat_ns
+        let ci: UInt64 = i
+        let cconf: Bool = conflict
+        let chl: Bool = has_lat
+        let clst: Utf8<0, 32> = lat_st
+        let clg: UInt64 = lat_gen
+        let cls: Int64 = lat_s
+        let clns: Int64 = lat_ns
+        if ci >= n then
+            break (cconf, chl, clst, clg, cls, clns)
+        end
+        let bd: Utf8<0, 128> = bind_digs.get(ci).unwrap_or("")
+        let st: Utf8<0, 32> = statuses.get(ci).unwrap_or("")
+        if !str_eq(bd, target_bind) then
+            continue(ci + 1u64, cconf, chl, clst, clg, cls, clns)
+        else
+            if str_eq(st, "desired") || str_eq(st, "active") || str_eq(st, "supersedable") then
+                break (true, chl, clst, clg, cls, clns)
+            end
+            if str_eq(st, "superseded") then
+                continue(ci + 1u64, cconf, chl, clst, clg, cls, clns)
+            else
+                let g: UInt64 = redrive_gens.get(ci).unwrap_or(0u64)
+                let s: Int64 = upd_secs.get(ci).unwrap_or(0i64)
+                let ns: Int64 = upd_nsecs.get(ci).unwrap_or(0i64)
+                let newer: Bool = !chl || g > clg || (g == clg && (s > cls || (s == cls && ns >= clns)))
+                if newer then
+                    continue(ci + 1u64, cconf, true, st, g, s, ns)
+                else
+                    continue(ci + 1u64, cconf, chl, clst, clg, cls, clns)
+                end
+            end
+        end
+    end
+    RedriveScanState { conflict: scan.0, has_lat: scan.1, lat_st: scan.2, lat_gen: scan.3, lat_s: scan.4, lat_ns: scan.5 }
+end
+
+export pure fn finish_redrive_check(st: RedriveScanState) -> RedriveCheckOut
+    if st.conflict then
+        return RedriveCheckOut { ok: false, kind: "conflict", reason: "version_conflict", message: "cannot redrive claim while repair is in-flight" }
+    end
+    if !st.has_lat || !is_neg_repair_status(st.lat_st) then
+        return RedriveCheckOut { ok: false, kind: "invalid", reason: "not_found", message: "no active negative-outcome repair eligible for redrive" }
+    end
+    RedriveCheckOut { ok: true, kind: "", reason: "", message: "" }
+end
+
+export pure fn check_redrive_eligible(
+    statuses: Seq<Utf8<0, 32>, 0, 4098>,
+    bind_digs: Seq<Utf8<0, 128>, 0, 4095>,
+    redrive_gens: Seq<UInt64, 0, 4095>,
+    upd_secs: Seq<Int64, 0, 4095>,
+    upd_nsecs: Seq<Int64, 0, 4095>,
+    target_bind: Utf8<0, 128>
+) -> RedriveCheckOut
+    let init_st: RedriveScanState = RedriveScanState { conflict: false, has_lat: false, lat_st: "", lat_gen: 0u64, lat_s: 0i64, lat_ns: 0i64 }
+    finish_redrive_check(scan_redrive_chunk(statuses, bind_digs, redrive_gens, upd_secs, upd_nsecs, target_bind, init_st))
+end
+
+# ---------------------------------------------------------------------------
+# Section 3: Reducer Pure Member/Evidence/DAG/Handle Helpers
+# ---------------------------------------------------------------------------
+
+export pure fn validate_matched_member(
+    m_attempt: Int64,
+    m_iter: Int64,
+    m_eff_key: Utf8<0, 128>,
+    iteration: Int64,
+    attempt: Int64,
+    inp_eff_key: Utf8<0, 128>,
+    pay_eff_key: Utf8<0, 128>
+) -> MaintErr
+    if m_attempt == 0i64 || m_eff_key.byte_len() == 0u64 then
+        return err_m("conflict", "receipt_mismatch", "step has no active attempt")
+    end
+    if iteration != m_iter then
+        return err_m("conflict", "receipt_mismatch", "iteration mismatch for step")
+    end
+    if attempt > 0i64 && attempt != m_attempt then
+        return err_m("conflict", "receipt_mismatch", "stale attempt for step")
+    end
+    if inp_eff_key.byte_len() > 0u64 && !str_eq(inp_eff_key, m_eff_key) then
+        return err_m("conflict", "receipt_mismatch", "effect_key mismatch for step")
+    end
+    if pay_eff_key.byte_len() == 0u64 || !str_eq(pay_eff_key, m_eff_key) then
+        return err_m("conflict", "receipt_mismatch", "payload effect_key mismatch for step")
+    end
+    ok_m()
+end
+
+export pure fn verify_evidence_pins(
+    ev_verified: Bool,
+    m_attempt: Int64,
+    m_eff_key: Utf8<0, 128>,
+    ev_eff_key_ok: Bool,
+    ev_run_key: Utf8<0, 128>,
+    state_run_key: Utf8<0, 128>,
+    ev_eff_key: Utf8<0, 128>,
+    m_handle: Utf8<0, 128>,
+    ev_handle: Utf8<0, 128>,
+    ev_level: Utf8<0, 32>,
+    m_req_level: Utf8<0, 32>,
+    pol_dig: Utf8<0, 128>,
+    ev_pol_dig: Utf8<0, 128>,
+    ev_out_dig_ok: Bool,
+    ev_receipt_ref: Utf8<0, 256>
+) -> MaintErr
+    if !ev_verified then
+        return err_m("denied", "proof_missing", "evidence verified flag is false")
+    end
+    if m_attempt == 0i64 || m_eff_key.byte_len() == 0u64 then
+        return err_m("conflict", "receipt_mismatch", "cannot accept evidence for unstarted member without effect_key")
+    end
+    if !ev_eff_key_ok then
+        return err_m("conflict", "receipt_mismatch", "invalid evidence effect_key")
+    end
+    if !str_eq(ev_run_key, state_run_key) then
+        return err_m("conflict", "receipt_mismatch", "evidence run_key mismatch")
+    end
+    if !str_eq(ev_eff_key, m_eff_key) then
+        return err_m("conflict", "receipt_mismatch", "evidence effect_key mismatch")
+    end
+    if m_handle.byte_len() > 0u64 && !str_eq(ev_handle, m_handle) then
+        return err_m("conflict", "receipt_mismatch", "evidence handle mismatch")
+    end
+    let lvl_ok: Bool = str_eq(ev_level, "accepted") || str_eq(ev_level, "completed")
+    if !lvl_ok then
+        return err_m("denied", "verify_level_insufficient", "invalid evidence verify level")
+    end
+    if str_eq(m_req_level, "accepted") && !str_eq(ev_level, "accepted") then
+        return err_m("denied", "verify_level_insufficient", "evidence level insufficient for required accepted")
+    end
+    if pol_dig.byte_len() > 0u64 && !str_eq(ev_pol_dig, pol_dig) then
+        return err_m("conflict", "receipt_mismatch", "evidence policy_digest mismatch")
+    end
+    if !ev_out_dig_ok then
+        return err_m("invalid", "invalid_digest", "invalid evidence output_digest")
+    end
+    if ev_receipt_ref.byte_len() == 0u64 then
+        return err_m("invalid", "proof_missing", "evidence receipt_ref must not be empty")
+    end
+    ok_m()
+end
+
+export pure fn all_predecessors_accepted(
+    pred_found: Seq<Bool, 0, 64>,
+    pred_statuses: Seq<Utf8<0, 32>, 0, 64>,
+    pred_has_art: Seq<Bool, 0, 64>,
+    pred_req_levels: Seq<Utf8<0, 32>, 0, 64>
+) -> Bool
+    let n: UInt64 = pred_found.len()
+    repeat max_iters 65 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break true
+        end
+        let ok: Bool = pred_found.get(ci).unwrap_or(false) && str_eq(pred_statuses.get(ci).unwrap_or(""), "accepted") && pred_has_art.get(ci).unwrap_or(false) && str_eq(pred_req_levels.get(ci).unwrap_or(""), "accepted")
+        if !ok then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn required_step_blocked(
+    step_opt: Seq<Bool, 0, 256>,
+    pred_status: Seq<Utf8<0, 32>, 0, 260>,
+    pred_reason: Seq<Utf8<0, 128>, 0, 257>
+) -> (Bool, Utf8<0, 128>)
+    let n: UInt64 = step_opt.len()
+    repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break (false, "")
+        end
+        let ps: Utf8<0, 32> = pred_status.get(ci).unwrap_or("")
+        let fail: Bool = !step_opt.get(ci).unwrap_or(false) && (str_eq(ps, "rejected") || str_eq(ps, "failed") || str_eq(ps, "cancelled") || str_eq(ps, "superseded"))
+        if fail then
+            let r: Utf8<0, 128> = pred_reason.get(ci).unwrap_or("")
+            let rr: Utf8<0, 128> = if r.byte_len() == 0u64 then "failed" else r end
+            break (true, rr)
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn retry_delay_seconds(configured: Seq<Int64, 0, 32>, attempt: Int64) -> Int64
+    let nc: UInt64 = configured.len()
+    let raw_idx: Int64 = if attempt <= 1i64 then 0i64 else attempt - 1i64 end
+    let d: Int64 = if nc == 0u64 then
+        if raw_idx == 0i64 then 1i64 else if raw_idx == 1i64 then 2i64 else 4i64 end end
+    else
+        let idx: UInt64 = if (raw_idx as UInt64) >= nc then nc - 1u64 else (raw_idx as UInt64) end
+        configured.get(idx).unwrap_or(1i64)
+    end
+    if d <= 0i64 then 1i64 else d end
+end
+
+export pure fn effective_step_deadline(created_sec: Int64, created_nsec: Int64, wf_dead_sec: Int64, wf_dead_nsec: Int64, step_dead_s: Int64) -> (Int64, Int64)
+    if step_dead_s > 0i64 then
+        let sd_sec: Int64 = created_sec + step_dead_s
+        if sd_sec < wf_dead_sec || (sd_sec == wf_dead_sec && created_nsec < wf_dead_nsec) then
+            return (sd_sec, created_nsec)
+        end
+    end
+    (wf_dead_sec, wf_dead_nsec)
+end
+
+export pure fn add_handle_sorted(handles: Seq<Utf8<0, 128>, 0, 128>, h: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    if h.byte_len() == 0u64 then
+        return handles
+    end
+    let n: UInt64 = handles.len()
+    let exists: Bool = repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break false
+        end
+        if str_eq(handles.get(ci).unwrap_or(""), h) then
+            break true
+        end
+        continue(ci + 1u64)
+    end
+    if exists then
+        return handles
+    end
+    append_s128_128(handles, h).sort(cmp_s128)
+end
+
+export pure fn remove_handle_list(handles: Seq<Utf8<0, 128>, 0, 128>, h: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    if h.byte_len() == 0u64 || handles.len() == 0u64 then
+        return handles
+    end
+    let n: UInt64 = handles.len()
+    let init_o: Seq<Utf8<0, 128>, 0, 128> = []
+    repeat max_iters 129 with i: UInt64 = 0u64, acc: Seq<Utf8<0, 128>, 0, 128> = init_o
+        let ci: UInt64 = i
+        let cacc: Seq<Utf8<0, 128>, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let cur: Utf8<0, 128> = handles.get(ci).unwrap_or("")
+        if !str_eq(cur, h) then
+            continue(ci + 1u64, append_s128_128(cacc, cur))
+        else
+            continue(ci + 1u64, cacc)
+        end
+    end
+end
+
+pure fn append_s128_512(xs: Seq<Utf8<0, 128>, 0, 512>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 512>
+    let r: Result<Seq<Utf8<0, 128>, 0, 512>, Unit> = xs.append(v)
+    match r
+        Ok(out) -> out
+        Err(_) -> xs
+    end
+end
+
+pure fn set_add_128_1024(s: Set<Utf8<0, 128>, 1024>, x: Utf8<0, 128>) -> Set<Utf8<0, 128>, 1024>
+    let r: Result<Set<Utf8<0, 128>, 1024>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+export pure fn validate_scalar_string(v: Utf8<0, 1024>, utf8_ok: Bool) -> MaintErr
+    if !utf8_ok then
+        return err_m("invalid", "invalid_utf8", "scalar input contains invalid UTF-8")
+    end
+    let n: UInt64 = v.byte_len()
+    if n > 1024u64 then
+        return err_m("invalid", "envelope_too_large", "scalar input exceeds max length 1024")
+    end
+    if n == 2u64 && v.byte_at(0u64).unwrap_or(0u8) == 46u8 && v.byte_at(1u64).unwrap_or(0u8) == 46u8 then
+        return err_m("invalid", "invalid_id", "scalar input contains disallowed path traversal")
+    end
+    let bad: Int64 = repeat max_iters 1025 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break 0i64
+        end
+        let b: UInt8 = v.byte_at(ci).unwrap_or(0u8)
+        if b < 32u8 || b == 127u8 then
+            break 2i64
+        end
+        # Check "../" or "..\"
+        let trav1: Bool = b == 46u8 && ci + 2u64 < n && v.byte_at(ci + 1u64).unwrap_or(0u8) == 46u8 && (v.byte_at(ci + 2u64).unwrap_or(0u8) == 47u8 || v.byte_at(ci + 2u64).unwrap_or(0u8) == 92u8)
+        if trav1 then
+            break 1i64
+        end
+        # Check suffix "/.." or "\.."
+        let trav2: Bool = (b == 47u8 || b == 92u8) && ci + 3u64 == n && v.byte_at(ci + 1u64).unwrap_or(0u8) == 46u8 && v.byte_at(ci + 2u64).unwrap_or(0u8) == 46u8
+        if trav2 then
+            break 1i64
+        end
+        continue(ci + 1u64)
+    end
+    if bad == 1i64 then
+        return err_m("invalid", "invalid_id", "scalar input contains disallowed path traversal")
+    end
+    if bad == 2i64 then
+        return err_m("invalid", "invalid_id", "scalar input contains control character")
+    end
+    ok_m()
+end
+
+export pure fn validate_artifact_ref_text(ref_str: Utf8<0, 512>, utf8_ok: Bool, audience: Utf8<0, 256>, expected_audience: Utf8<0, 256>) -> MaintErr
+    if !utf8_ok then
+        return err_m("invalid", "invalid_utf8", "artifact_ref.ref contains invalid UTF-8")
+    end
+    let n: UInt64 = ref_str.byte_len()
+    if ref_str.trim().byte_len() == 0u64 || n > 256u64 then
+        return err_m("invalid", "invalid_id", "artifact_ref.ref must be 1..256 chars")
+    end
+    if ref_str.byte_at(0u64).unwrap_or(0u8) == 47u8 then
+        return err_m("invalid", "invalid_id", "artifact_ref.ref contains disallowed path traversal or host path")
+    end
+    let bad: Int64 = repeat max_iters 257 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break 0i64
+        end
+        let b: UInt8 = ref_str.byte_at(ci).unwrap_or(0u8)
+        if b == 92u8 then
+            break 1i64
+        end
+        if b == 46u8 && ci + 1u64 < n && ref_str.byte_at(ci + 1u64).unwrap_or(0u8) == 46u8 then
+            break 1i64
+        end
+        if b < 32u8 || b == 127u8 then
+            break 2i64
+        end
+        continue(ci + 1u64)
+    end
+    if bad == 1i64 then
+        return err_m("invalid", "invalid_id", "artifact_ref.ref contains disallowed path traversal or host path")
+    end
+    if bad == 2i64 then
+        return err_m("invalid", "invalid_id", "artifact_ref.ref contains control character")
+    end
+    if expected_audience.byte_len() == 0u64 || !str_eq(audience, expected_audience) then
+        return err_m("denied", "audience_mismatch", "artifact_ref audience mismatch")
+    end
+    ok_m()
+end
+
+export pure fn validate_workflow_def_dag(
+    def_version: UInt64,
+    deadline_s: Int64,
+    step_ids: Seq<Utf8<0, 128>, 0, 512>,
+    step_targets: Seq<Utf8<0, 128>, 0, 512>,
+    valid_targets: Seq<Utf8<0, 128>, 0, 512>,
+    after_from: Seq<Utf8<0, 128>, 0, 4095>,
+    after_to: Seq<Utf8<0, 128>, 0, 4095>
+) -> MaintErr
+    if def_version == 0u64 then
+        return err_m("invalid", "invalid_registry", "workflow version must be >= 1")
+    end
+    if deadline_s <= 0i64 then
+        return err_m("invalid", "invalid_duration", "workflow deadline_s must be positive")
+    end
+    let ns: UInt64 = step_ids.len()
+    if ns == 0u64 then
+        return err_m("invalid", "invalid_registry", "workflow must define at least one step")
+    end
+    let init_set: Set<Utf8<0, 128>, 1024> = set_new<Utf8<0, 128>, 1024>()
+    let nt: UInt64 = valid_targets.len()
+    let tset: Set<Utf8<0, 128>, 1024> = repeat max_iters 513 with i: UInt64 = 0u64, s: Set<Utf8<0, 128>, 1024> = init_set
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 128>, 1024> = s
+        if ci >= nt then
+            break cs
+        end
+        continue(ci + 1u64, set_add_128_1024(cs, valid_targets.get(ci).unwrap_or("")))
+    end
+    let sscan: (MaintErr, Set<Utf8<0, 128>, 1024>) = repeat max_iters 513 with i: UInt64 = 0u64, s: Set<Utf8<0, 128>, 1024> = init_set
+        let ci: UInt64 = i
+        let cs: Set<Utf8<0, 128>, 1024> = s
+        if ci >= ns then
+            break (ok_m(), cs)
+        end
+        let sid: Utf8<0, 128> = step_ids.get(ci).unwrap_or("")
+        let tgt: Utf8<0, 128> = step_targets.get(ci).unwrap_or("")
+        if cs.has(sid) then
+            break (err_m("invalid", "duplicate_key", concat_256("duplicate step id ", sid)), cs)
+        end
+        if !tset.has(tgt) then
+            break (err_m("invalid", "missing_reference", concat_256("unknown target ", tgt)), cs)
+        end
+        continue(ci + 1u64, set_add_128_1024(cs, sid))
+    end
+    if !sscan.0.ok then
+        return sscan.0
+    end
+    let sset: Set<Utf8<0, 128>, 1024> = sscan.1
+    let ne: UInt64 = after_from.len()
+    let echeck: MaintErr = repeat max_iters 4097 with e: UInt64 = 0u64
+        let ce: UInt64 = e
+        if ce >= ne then
+            break ok_m()
+        end
+        let dep: Utf8<0, 128> = after_to.get(ce).unwrap_or("")
+        if !sset.has(dep) then
+            break err_m("invalid", "missing_reference", concat_256("unknown after step ", dep))
+        end
+        if str_eq(after_from.get(ce).unwrap_or(""), dep) then
+            break err_m("invalid", "cycle_detected", concat_256("step cycle detected at ", dep))
+        end
+        continue(ce + 1u64)
+    end
+    if !echeck.ok then
+        return echeck
+    end
+    # Kahn-style iterative resolution to detect any cycle
+    let init_q: Seq<Utf8<0, 128>, 0, 512> = []
+    repeat max_iters 513 with pend: Seq<Utf8<0, 128>, 0, 512> = step_ids, res: Set<Utf8<0, 128>, 1024> = init_set
+        let cpend: Seq<Utf8<0, 128>, 0, 512> = pend
+        let cres: Set<Utf8<0, 128>, 1024> = res
+        let np: UInt64 = cpend.len()
+        if np == 0u64 then
+            break ok_m()
+        end
+        # Collect set of nodes that still have an unresolved dependency
+        let blocked: Set<Utf8<0, 128>, 1024> = repeat max_iters 4097 with e: UInt64 = 0u64, b: Set<Utf8<0, 128>, 1024> = init_set
+            let ce: UInt64 = e
+            let cb: Set<Utf8<0, 128>, 1024> = b
+            if ce >= ne then
+                break cb
+            end
+            let dep: Utf8<0, 128> = after_to.get(ce).unwrap_or("")
+            if !cres.has(dep) then
+                continue(ce + 1u64, set_add_128_1024(cb, after_from.get(ce).unwrap_or("")))
+            else
+                continue(ce + 1u64, cb)
+            end
+        end
+        let part: (Bool, Set<Utf8<0, 128>, 1024>, Seq<Utf8<0, 128>, 0, 512>) = repeat max_iters 513 with i: UInt64 = 0u64, prog: Bool = false, nres: Set<Utf8<0, 128>, 1024> = cres, next_p: Seq<Utf8<0, 128>, 0, 512> = init_q
+            let ci: UInt64 = i
+            let cprog: Bool = prog
+            let cnres: Set<Utf8<0, 128>, 1024> = nres
+            let cnp: Seq<Utf8<0, 128>, 0, 512> = next_p
+            if ci >= np then
+                break (cprog, cnres, cnp)
+            end
+            let sid: Utf8<0, 128> = cpend.get(ci).unwrap_or("")
+            if blocked.has(sid) then
+                continue(ci + 1u64, cprog, cnres, append_s128_512(cnp, sid))
+            else
+                continue(ci + 1u64, true, set_add_128_1024(cnres, sid), cnp)
+            end
+        end
+        if !part.0 then
+            break err_m("invalid", "cycle_detected", "step cycle detected in workflow definition")
+        end
+        continue(part.2, part.1)
+    end
+end
+
+export pure fn verify_pinned_def_and_targets(
+    def_id: Utf8<0, 128>,
+    state_def_id: Utf8<0, 128>,
+    def_ver: UInt64,
+    state_def_ver: UInt64,
+    has_state_dig: Bool,
+    def_dig: Utf8<0, 128>,
+    state_def_dig: Utf8<0, 128>,
+    checks: Seq<PinnedStepCheckIn, 0, 512>
+) -> MaintErr
+    if !str_eq(def_id, state_def_id) || def_ver != state_def_ver then
+        return err_m("conflict", "receipt_mismatch", "workflow definition does not match pinned version")
+    end
+    if has_state_dig && !str_eq(def_dig, state_def_dig) then
+        return err_m("conflict", "receipt_mismatch", "workflow definition_digest mismatch")
+    end
+    let nc: UInt64 = checks.len()
+    let empty_ck: PinnedStepCheckIn = PinnedStepCheckIn { step_id: "", member_found: false, member_target_id: "", target_id: "", member_target_ver: "", target_pipeline: "", member_content_dig: "", target_content_dig: "" }
+    repeat max_iters 513 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= nc then
+            break ok_m()
+        end
+        let c: PinnedStepCheckIn = checks.get(ci).unwrap_or(empty_ck)
+        if !c.member_found then
+            break err_m("conflict", "receipt_mismatch", concat_256("workflow step missing from pinned members: ", c.step_id))
+        end
+        if c.member_target_id.byte_len() > 0u64 && !str_eq(c.target_id, c.member_target_id) then
+            break err_m("conflict", "receipt_mismatch", concat_256("step target_id mismatches pinned: ", c.step_id))
+        end
+        if c.member_target_ver.byte_len() > 0u64 && !str_eq(c.target_pipeline, c.member_target_ver) then
+            break err_m("conflict", "receipt_mismatch", concat_256("step target pipeline mismatches pinned: ", c.step_id))
+        end
+        if !str_eq(c.target_content_dig, c.member_content_dig) then
+            break err_m("conflict", "receipt_mismatch", concat_256("step target content_digest mismatches pinned: ", c.step_id))
+        end
+        continue(ci + 1u64)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Section 4: Plan Checker (Unique IDs, DAG Transitive Closure, Path Overlap, Waves)
+# ---------------------------------------------------------------------------
+
+export pure fn index_unique_ids(ids: Seq<Utf8<0, 128>, 0, 512>) -> MaintErr
+    let n: UInt64 = ids.len()
+    let init_s: Set<Utf8<0, 128>, 512> = set_new<Utf8<0, 128>, 512>()
+    let res: (MaintErr, Set<Utf8<0, 128>, 512>) = repeat max_iters 513 with i: UInt64 = 0u64, seen: Set<Utf8<0, 128>, 512> = init_s
+        let ci: UInt64 = i
+        let cseen: Set<Utf8<0, 128>, 512> = seen
+        if ci >= n then
+            break (ok_m(), cseen)
+        end
+        let id: Utf8<0, 128> = ids.get(ci).unwrap_or("")
+        if id.byte_len() == 0u64 then
+            break (err_m("invalid", "empty_id", "empty ID"), cseen)
+        end
+        if cseen.has(id) then
+            break (err_m("invalid", "duplicate_id", concat_256("duplicate ID ", id)), cseen)
+        end
+        continue(ci + 1u64, set_add_128(cseen, id))
+    end
+    res.0
+end
+
+pure fn find_id_idx(ids: Seq<Utf8<0, 128>, 0, 128>, target: Utf8<0, 128>) -> Int64
+    let n: UInt64 = ids.len()
+    repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break -1i64
+        end
+        if str_eq(ids.get(ci).unwrap_or(""), target) then
+            break ci as Int64
+        end
+        continue(ci + 1u64)
+    end
+end
+
+pure fn set_add_i64(s: Set<Int64, 16384>, x: Int64) -> Set<Int64, 16384>
+    let r: Result<Set<Int64, 16384>, Unit> = s.add(x)
+    match r
+        Ok(out) -> out
+        Err(_) -> s
+    end
+end
+
+export pure fn check_dag_closure(
+    node_ids: Seq<Utf8<0, 128>, 0, 128>,
+    edge_from: Seq<Utf8<0, 128>, 0, 512>,
+    edge_to: Seq<Utf8<0, 128>, 0, 512>
+) -> DagClosureOut
+    let n: UInt64 = node_ids.len()
+    let ni: Int64 = n as Int64
+    let ne: UInt64 = edge_from.len()
+    let init_edges: Set<Int64, 16384> = set_new<Int64, 16384>()
+    let e_check: (Bool, Utf8<0, 128>, Set<Int64, 16384>) = repeat max_iters 513 with e: UInt64 = 0u64, es: Set<Int64, 16384> = init_edges
+        let ce: UInt64 = e
+        let ces: Set<Int64, 16384> = es
+        if ce >= ne then
+            break (true, "", ces)
+        end
+        let f_id: Utf8<0, 128> = edge_from.get(ce).unwrap_or("")
+        let t_id: Utf8<0, 128> = edge_to.get(ce).unwrap_or("")
+        let fi: Int64 = find_id_idx(node_ids, f_id)
+        let ti: Int64 = find_id_idx(node_ids, t_id)
+        if fi < 0i64 || ti < 0i64 || fi == ti then
+            break (false, f_id, ces)
+        end
+        continue(ce + 1u64, set_add_i64(ces, fi * ni + ti))
+    end
+    if !e_check.0 then
+        return DagClosureOut { ok: false, bad_id: e_check.1, ancestors: [] }
+    end
+    # Floyd-Warshall transitive closure over edge Set<Int64, 16384>
+    let closed: Set<Int64, 16384> = repeat max_iters 129 with k: Int64 = 0i64, es: Set<Int64, 16384> = e_check.2
+        let ck: Int64 = k
+        let ces: Set<Int64, 16384> = es
+        if ck >= ni then
+            break ces
+        end
+        let es_i: Set<Int64, 16384> = repeat max_iters 129 with i: Int64 = 0i64, esi: Set<Int64, 16384> = ces
+            let ci: Int64 = i
+            let cesi: Set<Int64, 16384> = esi
+            if ci >= ni then
+                break cesi
+            end
+            if !cesi.has(ci * ni + ck) then
+                continue(ci + 1i64, cesi)
+            else
+                let es_j: Set<Int64, 16384> = repeat max_iters 129 with j: Int64 = 0i64, esj: Set<Int64, 16384> = cesi
+                    let cj: Int64 = j
+                    let cesj: Set<Int64, 16384> = esj
+                    if cj >= ni then
+                        break cesj
+                    end
+                    if cesj.has(ck * ni + cj) && !cesj.has(ci * ni + cj) then
+                        continue(cj + 1i64, set_add_i64(cesj, ci * ni + cj))
+                    else
+                        continue(cj + 1i64, cesj)
+                    end
+                end
+                continue(ci + 1i64, es_j)
+            end
+        end
+        continue(ck + 1i64, es_i)
+    end
+    let cyc: (Bool, Utf8<0, 128>) = repeat max_iters 129 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= ni then
+            break (false, "")
+        end
+        if closed.has(ci * ni + ci) then
+            break (true, node_ids.get(ci as UInt64).unwrap_or(""))
+        end
+        continue(ci + 1i64)
+    end
+    if cyc.0 then
+        return DagClosureOut { ok: false, bad_id: cyc.1, ancestors: [] }
+    end
+    let nn: Int64 = ni * ni
+    let init_mat: Seq<Bool, 0, 16384> = []
+    let mat: Seq<Bool, 0, 16384> = repeat max_iters 16385 with idx: Int64 = 0i64, m: Seq<Bool, 0, 16384> = init_mat
+        let cidx: Int64 = idx
+        let cm: Seq<Bool, 0, 16384> = m
+        if cidx >= nn then
+            break cm
+        end
+        continue(cidx + 1i64, append_bool_16384(cm, closed.has(cidx)))
+    end
+    DagClosureOut { ok: true, bad_id: "", ancestors: mat }
+end
+
+pure fn split_clean_segments(p: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 64>
+    let n: UInt64 = p.byte_len()
+    let init_o: Seq<Utf8<0, 256>, 0, 64> = []
+    repeat max_iters 257 with pos: UInt64 = 0u64, acc: Seq<Utf8<0, 256>, 0, 64> = init_o
+        let cpos: UInt64 = pos
+        let cacc: Seq<Utf8<0, 256>, 0, 64> = acc
+        if cpos >= n then
+            break cacc
+        end
+        let b0: UInt8 = p.byte_at(cpos).unwrap_or(0u8)
+        if b0 == 47u8 || b0 == 92u8 then
+            continue(cpos + 1u64, cacc)
+        else
+            let seg_end: UInt64 = repeat max_iters 257 with k: UInt64 = cpos
+                let ck: UInt64 = k
+                if ck >= n then
+                    break ck
+                end
+                let bk: UInt8 = p.byte_at(ck).unwrap_or(0u8)
+                if bk == 47u8 || bk == 92u8 then
+                    break ck
+                end
+                continue(ck + 1u64)
+            end
+            let seg: Utf8<0, 256> = slice_256(p, cpos, seg_end)
+            if str_eq(seg, ".") then
+                continue(seg_end, cacc)
+            else
+                if str_eq(seg, "..") && cacc.len() > 0u64 then
+                    let sl: Result<Seq<Utf8<0, 256>, 0, 64>, Unit> = cacc.slice(0u64, cacc.len() - 1u64)
+                    let popped: Seq<Utf8<0, 256>, 0, 64> = match sl Ok(v) -> v Err(_) -> cacc end
+                    continue(seg_end, popped)
+                else
+                    continue(seg_end, append_s256_64(cacc, seg))
+                end
+            end
+        end
+    end
+end
+
+export pure fn path_overlap(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let pa: Seq<Utf8<0, 256>, 0, 64> = split_clean_segments(a)
+    let pb: Seq<Utf8<0, 256>, 0, 64> = split_clean_segments(b)
+    let na: UInt64 = pa.len()
+    let nb: UInt64 = pb.len()
+    let lim: UInt64 = if na < nb then na else nb end
+    repeat max_iters 65 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= lim then
+            break true
+        end
+        if !str_eq(pa.get(ci).unwrap_or(""), pb.get(ci).unwrap_or("")) then
+            break false
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export pure fn compute_ready_waves(
+    core_ids: Seq<Utf8<0, 128>, 0, 128>,
+    edge_from: Seq<Utf8<0, 128>, 0, 512>,
+    edge_to: Seq<Utf8<0, 128>, 0, 512>
+) -> ReadyWavesOut
+    let sorted_core: Seq<Utf8<0, 128>, 0, 128> = core_ids.sort(cmp_s128)
+    let ne: UInt64 = edge_from.len()
+    let init_em: Set<Utf8<0, 128>, 512> = set_new<Utf8<0, 128>, 512>()
+    let init_i: Seq<Int64, 0, 128> = []
+    let init_w: Seq<Utf8<0, 128>, 0, 128> = []
+    repeat max_iters 129 with pend: Seq<Utf8<0, 128>, 0, 128> = sorted_core, emitted: Set<Utf8<0, 128>, 512> = init_em, w_st: Seq<Int64, 0, 128> = init_i, w_ln: Seq<Int64, 0, 128> = init_i, w_it: Seq<Utf8<0, 128>, 0, 128> = init_w
+        let cpend: Seq<Utf8<0, 128>, 0, 128> = pend
+        let cem: Set<Utf8<0, 128>, 512> = emitted
+        let cwst: Seq<Int64, 0, 128> = w_st
+        let cwln: Seq<Int64, 0, 128> = w_ln
+        let cwit: Seq<Utf8<0, 128>, 0, 128> = w_it
+        let np: UInt64 = cpend.len()
+        if np == 0u64 then
+            break ReadyWavesOut { ok: true, wave_starts: cwst, wave_lens: cwln, wave_items: cwit }
+        end
+        let part: (Seq<Utf8<0, 128>, 0, 128>, Seq<Utf8<0, 128>, 0, 128>) = repeat max_iters 129 with i: UInt64 = 0u64, ready_w: Seq<Utf8<0, 128>, 0, 128> = init_w, next_p: Seq<Utf8<0, 128>, 0, 128> = init_w
+            let ci: UInt64 = i
+            let crw: Seq<Utf8<0, 128>, 0, 128> = ready_w
+            let cnp: Seq<Utf8<0, 128>, 0, 128> = next_p
+            if ci >= np then
+                break (crw, cnp)
+            end
+            let id: Utf8<0, 128> = cpend.get(ci).unwrap_or("")
+            let is_ready: Bool = repeat max_iters 513 with e: UInt64 = 0u64
+                let ce: UInt64 = e
+                if ce >= ne then
+                    break true
+                end
+                let need_hit: Bool = str_eq(edge_from.get(ce).unwrap_or(""), id) && !cem.has(edge_to.get(ce).unwrap_or(""))
+                if need_hit then
+                    break false
+                end
+                continue(ce + 1u64)
+            end
+            if is_ready then
+                continue(ci + 1u64, append_s128_128(crw, id), cnp)
+            else
+                continue(ci + 1u64, crw, append_s128_128(cnp, id))
+            end
+        end
+        let nrw: UInt64 = part.0.len()
+        if nrw == 0u64 then
+            break ReadyWavesOut { ok: false, wave_starts: [], wave_lens: [], wave_items: [] }
+        end
+        let start_pos: Int64 = cwit.len() as Int64
+        let merged: (Set<Utf8<0, 128>, 512>, Seq<Utf8<0, 128>, 0, 128>) = repeat max_iters 129 with j: UInt64 = 0u64, em2: Set<Utf8<0, 128>, 512> = cem, it2: Seq<Utf8<0, 128>, 0, 128> = cwit
+            let cj: UInt64 = j
+            let cem2: Set<Utf8<0, 128>, 512> = em2
+            let cit2: Seq<Utf8<0, 128>, 0, 128> = it2
+            if cj >= nrw then
+                break (cem2, cit2)
+            end
+            let wid: Utf8<0, 128> = part.0.get(cj).unwrap_or("")
+            continue(cj + 1u64, set_add_128(cem2, wid), append_s128_128(cit2, wid))
+        end
+        continue(part.1, merged.0, append_i64_128(cwst, start_pos), append_i64_128(cwln, nrw as Int64), merged.1)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Spec Helpers
+# ---------------------------------------------------------------------------
+
+export pure fn spec_quarantine_propagates() -> Int64
+    let q: Seq<Utf8<0, 256>, 0, 2048> = compute_quarantined_set(["c1", "c2", "c3"], [true, false, false], ["c2", "c3"], ["c1", "c2"], [])
+    q.len() as Int64
+end
+
+export pure fn spec_dag_cycle_detected() -> Bool
+    !check_dag_closure(["a", "b"], ["a", "b"], ["b", "a"]).ok
+end
+
+export pure fn spec_dag_waves_count() -> Int64
+    let w: ReadyWavesOut = compute_ready_waves(["t3", "t1", "t2"], ["t2", "t3"], ["t1", "t2"])
+    if !w.ok then
+        return -1i64
+    end
+    w.wave_lens.len() as Int64
+end
+
+export pure fn spec_probe_budget_exhausted() -> Bool
+    let d: SilentProbeDecision = eval_silent_probe_step(true, 100i64, 500i64, false, 0i64, 100i64, 3i64, 3i64, 2i64)
+    str_eq(d.action, "needs_attention_silence") && d.needs_attention
+end
+
+export pure fn validate_namespace_limits_default(
+    act: Int64, daily: Int64, root_s: Int64, depth: Int64, steps: Int64, pending: Int64, jbytes: Int64,
+    d_act: Int64, d_daily: Int64, d_root: Int64, d_depth: Int64, d_steps: Int64, d_pending: Int64, d_jbytes: Int64
+) -> Bool
+    act <= d_act && daily <= d_daily && root_s <= d_root && depth <= d_depth && steps <= d_steps && pending <= d_pending && jbytes <= d_jbytes
+end
+
+export pure fn validate_local_graph_syntax(raw: Utf8<0, 4096>, has_nul: Bool, utf8_ok: Bool, is_abs: Bool) -> MaintErr
+    if !utf8_ok then
+        return err_m("invalid", "invalid_utf8", "graph path contains invalid UTF-8")
+    end
+    if has_nul then
+        return err_m("invalid", "invalid_id", "graph path contains NUL byte")
+    end
+    if raw.trim().byte_len() == 0u64 then
+        return err_m("invalid", "graph_missing", "graph resolved_path must not be empty")
+    end
+    if raw.ends_with("/") || raw.ends_with("\\") then
+        return err_m("invalid", "invalid_id", "graph path must reference a file, not a directory")
+    end
+    if !is_abs then
+        return err_m("invalid", "invalid_id", "graph path must be absolute")
+    end
+    if raw.contains("/../") || raw.contains("\\..\\") || str_eq(raw, "..") || raw.ends_with("/..") || raw.ends_with("\\..") then
+        return err_m("invalid", "invalid_id", "graph path contains disallowed '..'")
+    end
+    ok_m()
+end
+
+export pure fn validate_step_timing_and_self_wait(
+    step_deadline: Int64,
+    wf_deadline: Int64,
+    wait_deadline: Int64,
+    has_fresh_guard: Bool,
+    self_wait_same_target: Bool
+) -> Utf8<0, 64>
+    if step_deadline > 0i64 && step_deadline > wf_deadline then
+        return "step_deadline"
+    end
+    if has_fresh_guard && wait_deadline > 0i64 && wait_deadline > wf_deadline then
+        return "wait_deadline"
+    end
+    if has_fresh_guard && self_wait_same_target then
+        return "self_wait"
+    end
+    ""
+end
+
+export pure fn review_quorum_bounds(requires_quorum: Bool, required_m: Int64, total_n: Int64) -> (Int64, Int64)
+    let needed: Int64 = if requires_quorum && required_m > 1i64 then required_m else 1i64 end
+    let tot: Int64 = if total_n > needed then total_n else needed end
+    (needed, tot)
+end
+
+export pure fn is_review_quorum_rejected(has_policy: Bool, graded_count: Int64, eval_ok: Bool, eval_rejected: Bool) -> Bool
+    if !has_policy || graded_count <= 0i64 then
+        return false
+    end
+    !eval_ok || eval_rejected
+end
+
+export pure fn is_review_quorum_satisfied(
+    has_revocations: Bool,
+    safety_hold: Bool,
+    has_dissent: Bool,
+    approver_count: Int64,
+    needed: Int64,
+    has_policy: Bool,
+    graded_count: Int64,
+    eval_ok: Bool,
+    eval_accepted: Bool
+) -> Bool
+    if has_revocations || safety_hold || has_dissent || approver_count <= 0i64 || approver_count < needed then
+        return false
+    end
+    if has_policy && graded_count > 0i64 then
+        return eval_ok && eval_accepted
+    end
+    true
+end
+
+export pure fn spec_retry_delay_check(att: Int64) -> Bool
+    let d: Int64 = retry_delay_seconds([], att)
+    d >= 1i64 && d <= 4i64
+end
+
+export record TargetBindingIn
+    target_id: Utf8<0, 256>
+    disabled: Bool
+    adapter_valid: Bool
+    digest_valid: Bool
+    digest_mismatch: Bool
+    adapter_mismatch: Bool
+    supports_verify: Bool
+    needs_precond: Bool
+    supports_precond: Bool
+end
+
+export pure fn validate_target_binding(in: TargetBindingIn) -> MaintErr
+    if in.disabled then
+        return err_m("unsupported", "capability_missing", concat_256(in.target_id, ": pipeline adapter is disabled"))
+    end
+    if !in.adapter_valid then
+        return err_m("invalid", "invalid_registry", concat_256(in.target_id, ": host binding requires valid adapter id"))
+    end
+    if !in.digest_valid then
+        return err_m("invalid", "invalid_registry", concat_256(in.target_id, ": requires pinned SHA-256 content_digest"))
+    end
+    if in.digest_mismatch then
+        return err_m("conflict", "alias_changed", concat_256(in.target_id, ": content_digest does not match host binding"))
+    end
+    if in.adapter_mismatch then
+        return err_m("conflict", "alias_changed", concat_256(in.target_id, ": adapter does not match host binding"))
+    end
+    if !in.supports_verify then
+        return err_m("unsupported", "capability_missing", concat_256(in.target_id, ": unsupported verify level"))
+    end
+    if in.needs_precond && !in.supports_precond then
+        return err_m("unsupported", "precondition_required", concat_256(in.target_id, ": irreversible target requires precondition support"))
+    end
+    ok_m()
+end
+
+export pure fn validate_graph_binding(
+    graph_id: Utf8<0, 256>,
+    disabled: Bool,
+    dup_prev_graph: Utf8<0, 256>,
+    read_only_plan: Bool,
+    identity_mismatch: Bool,
+    missing_revocation: Bool,
+    missing_maint_caps: Bool
+) -> MaintErr
+    if disabled then
+        return err_m("unsupported", "capability_missing", concat_256(graph_id, ": graph adapter is disabled"))
+    end
+    if dup_prev_graph.byte_len() > 0u64 then
+        return err_m("invalid", "duplicate_key", concat_256(graph_id, ": resolves to same local file as another graph"))
+    end
+    if !read_only_plan then
+        return err_m("unsupported", "capability_missing", concat_256(graph_id, ": adapter lacks read-only plan capability"))
+    end
+    if identity_mismatch then
+        return err_m("conflict", "alias_changed", concat_256(graph_id, ": identity mismatch with host binding"))
+    end
+    if missing_revocation then
+        return err_m("unsupported", "capability_missing", concat_256(graph_id, ": lacks revocation capability"))
+    end
+    if missing_maint_caps then
+        return err_m("unsupported", "capability_missing", concat_256(graph_id, ": lacks writer_lock/conditional_apply/scheduler_lock_compat"))
+    end
+    ok_m()
+end
+
+export pure fn plan_checker_verdict_msg(code: Utf8<0, 64>, a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    if str_eq(code, "missing_spec") then
+        return concat_256("missing spec file for ", concat_256(a, concat_256(": ", b)))
+    end
+    if str_eq(code, "empty_owns") then
+        return concat_256(a, " has empty owns")
+    end
+    if str_eq(code, "empty_done") then
+        return concat_256(a, " has empty done criteria")
+    end
+    if str_eq(code, "unknown_target") then
+        return concat_256("unknown target ", concat_256(a, concat_256(" in ", b)))
+    end
+    if str_eq(code, "unknown_guard_graph") then
+        return concat_256("unknown guard graph ", concat_256(a, concat_256(" in ", b)))
+    end
+    if str_eq(code, "unknown_guard_claim") then
+        return concat_256("unknown guard claim in ", concat_256(b, concat_256(" step ", a)))
+    end
+    if str_eq(code, "dup_maint") then
+        return concat_256("duplicate maintenance row ", concat_256(a, concat_256("/", b)))
+    end
+    if str_eq(code, "unknown_maint_graph") then
+        return concat_256("unknown maintenance graph ", a)
+    end
+    if str_eq(code, "unknown_maint_claim") then
+        return concat_256("unknown maintenance claim ", b)
+    end
+    if str_eq(code, "unknown_maint_target") then
+        return concat_256("unknown maintenance target ", a)
+    end
+    if str_eq(code, "unknown_step_claim") then
+        return concat_256(a, concat_256(": unknown claim ", b))
+    end
+    if str_eq(code, "unknown_step_handle") then
+        return concat_256(a, concat_256(": unknown handle ", b))
+    end
+    if str_eq(code, "unknown_expect_claim") then
+        return concat_256(a, ": unknown claim in expect")
+    end
+    if str_eq(code, "unsorted_starts") then
+        return concat_256(a, ": starts not sorted")
+    end
+    if str_eq(code, "unknown_start_target") then
+        return concat_256(a, ": unknown target in starts")
+    end
+    concat_256("unexpected checker verdict: ", code)
+end
+
+export pure fn spec_quorum_b5_ok() -> Bool
+    let b: (Int64, Int64) = review_quorum_bounds(true, 3i64, 2i64)
+    let c1: Bool = is_review_quorum_rejected(true, 1i64, true, true)
+    let c2: Bool = !is_review_quorum_satisfied(false, false, false, 2i64, 3i64, false, 0i64, true, false)
+    let c3: Bool = is_review_quorum_satisfied(false, false, false, 3i64, 3i64, true, 3i64, true, true)
+    let tb: MaintErr = validate_target_binding(TargetBindingIn { target_id: "t1", disabled: false, adapter_valid: true, digest_valid: true, digest_mismatch: false, adapter_mismatch: false, supports_verify: true, needs_precond: false, supports_precond: false })
+    let gb: MaintErr = validate_graph_binding("g1", false, "", true, false, false, false)
+    let vm: Utf8<0, 256> = plan_checker_verdict_msg("empty_owns", "T1", "")
+    b.0 == 3i64 && b.1 == 3i64 && c1 && c2 && c3 && tb.ok && gb.ok && vm.byte_len() > 0u64
+end

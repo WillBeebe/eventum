@@ -1,9 +1,9 @@
-github.com/WillBeebe/mater v0.2.0 h1:pWkHNzO4Vkn4ScVuGfvca5UthESuz5k06Hu6hMCoG+A=
-github.com/WillBeebe/mater v0.2.0/go.mod h1:WunKY2clP0Gg+21lRbF5ikLtvwl4oBdN3toZSYBQ1Vs=
-github.com/WillBeebe/nexum/v3 v3.7.0 h1:enMBI5WIOqediprs1Py7KLk+HpHTSlbD8QBXmGxb/hQ=
-github.com/WillBeebe/nexum/v3 v3.7.0/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
-github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47 h1:kqOjfzmHZ5gdEbDvkpdKB6a2GHTM7IkmA+Cb/bURlLU=
-github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47/go.mod h1:zqAoBtWfjeKmNikSDS4ctrjeyZvw4l+l682A4CZM2Q0=
+github.com/WillBeebe/mater v0.3.0 h1:l5nkQiLXRKVsSQ7S2W9cTmF7O0sS2DOwR8TKq5BX5Tk=
+github.com/WillBeebe/mater v0.3.0/go.mod h1:WunKY2clP0Gg+21lRbF5ikLtvwl4oBdN3toZSYBQ1Vs=
+github.com/WillBeebe/nexum/v3 v3.10.0 h1:iBTBdUpu60nZcGWm1X126BfjZhFvjBcfqpU4j7bcMKk=
+github.com/WillBeebe/nexum/v3 v3.10.0/go.mod h1:0ksbOnhXFtjbDvaE72p7gzo8XjcN/lWOdPxCkhXcrOQ=
+github.com/WillBeebe/vestigium v0.1.0 h1:VA5esglq6emyJWqbxUnzAelSAgbkt7SQTJMQG+a2otc=
+github.com/WillBeebe/vestigium v0.1.0/go.mod h1:AVzVSCoRL3iOmMDQnkwABXjjTc6LVVNXP0MFUfkNQMw=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

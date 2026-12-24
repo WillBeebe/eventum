@@ -15,6 +15,7 @@ import (
 
 	"github.com/WillBeebe/eventum/contract"
 	"github.com/WillBeebe/eventum/internal/authz"
+	rmpfari "github.com/WillBeebe/eventum/internal/fari5wave4/rmp"
 )
 
 // MaxScalarInputBytes bounds forwarded scalar string values to prevent raw
@@ -183,11 +184,11 @@ func compileNormalized(reg contract.Registry, live bool, bindings HostBindings, 
 
 	// Enforce default v1 limit ceiling unless explicitly opted in.
 	if live && !bindings.AllowExpandedLimits {
-		def := contract.DefaultLimits()
-		if r.Limits.Active > def.Active || r.Limits.DailyStarts > def.DailyStarts ||
-			r.Limits.RootStarts > def.RootStarts || r.Limits.Depth > def.Depth ||
-			r.Limits.MaxSteps > def.MaxSteps || r.Limits.MaxPendingDeliveries > def.MaxPendingDeliveries ||
-			r.Limits.MaxJournalBytes > def.MaxJournalBytes {
+		d := contract.DefaultLimits()
+		if ok, err := rmpfari.TryValidateNamespaceLimitsDefault(
+			int64(r.Limits.Active), int64(r.Limits.DailyStarts), int64(r.Limits.RootStarts), int64(r.Limits.Depth), int64(r.Limits.MaxSteps), int64(r.Limits.MaxPendingDeliveries), r.Limits.MaxJournalBytes,
+			int64(d.Active), int64(d.DailyStarts), int64(d.RootStarts), int64(d.Depth), int64(d.MaxSteps), int64(d.MaxPendingDeliveries), d.MaxJournalBytes,
+		); err != nil || !ok {
 			return nil, contract.NewError(contract.ErrKindDenied, contract.ReasonPolicyWidening,
 				"registry exceeds default namespace limits without explicit opt-in")
 		}
@@ -274,33 +275,21 @@ func compileNormalized(reg contract.Registry, live bool, bindings HostBindings, 
 				return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonUnresolvedAlias,
 					fmt.Sprintf("target %q pipeline alias %q has no host binding", t.ID, t.Pipeline))
 			}
-			if pb.Disabled {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-					fmt.Sprintf("target %q pipeline %q adapter is disabled", t.ID, t.Pipeline))
-			}
-			if pb.Adapter == "" || contract.ValidateID(pb.Adapter) != nil {
-				return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-					fmt.Sprintf("target %q pipeline %q host binding requires valid adapter id", t.ID, t.Pipeline))
-			}
-			if err := contract.ValidateDigest(pb.ContentDigest); err != nil {
-				return nil, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry,
-					fmt.Sprintf("target %q pipeline %q requires pinned SHA-256 content_digest", t.ID, t.Pipeline), err)
-			}
-			if t.ContentDigest != "" && t.ContentDigest != pb.ContentDigest {
-				return nil, contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-					fmt.Sprintf("target %q content_digest %s does not match host binding %s", t.ID, t.ContentDigest, pb.ContentDigest))
-			}
-			if t.Adapter != "" && t.Adapter != pb.Adapter {
-				return nil, contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-					fmt.Sprintf("target %q adapter %q does not match host binding %q", t.ID, t.Adapter, pb.Adapter))
-			}
-			if !pb.Capabilities.SupportsVerifyLevel(t.Verify) {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-					fmt.Sprintf("target %q requires verify=%q but adapter %q supports %v", t.ID, t.Verify, pb.Adapter, pb.Capabilities.VerifyLevels))
-			}
-			if (t.EffectMode == contract.EffectModeIrreversible || t.RequiresPrecondition) && !pb.Capabilities.SupportsPrecondition {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonPreconditionRequired,
-					fmt.Sprintf("irreversible target %q requires destination commit precondition unsupported by adapter %q", t.ID, pb.Adapter))
+			tErr, fErr := rmpfari.TryValidateTargetBinding(rmpfari.TargetBindingIn{
+				TargetId: t.ID, Disabled: pb.Disabled,
+				AdapterValid: pb.Adapter != "" && contract.ValidateID(pb.Adapter) == nil,
+				DigestValid: contract.ValidateDigest(pb.ContentDigest) == nil,
+				DigestMismatch: t.ContentDigest != "" && t.ContentDigest != pb.ContentDigest,
+				AdapterMismatch: t.Adapter != "" && t.Adapter != pb.Adapter,
+				SupportsVerify: pb.Capabilities.SupportsVerifyLevel(t.Verify),
+				NeedsPrecond: t.EffectMode == contract.EffectModeIrreversible || t.RequiresPrecondition,
+				SupportsPrecond: pb.Capabilities.SupportsPrecondition,
+			})
+			if fErr != nil || !tErr.Ok {
+				if fErr != nil {
+					return nil, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, "validate target binding", fErr)
+				}
+				return nil, contract.NewError(contract.ErrorKind(tErr.Kind), contract.ReasonCode(tErr.Reason), tErr.Message)
 			}
 			if err := pins.Put(PinRecord{Kind: "pipeline", Alias: t.Pipeline, ContentDigest: pb.ContentDigest}); err != nil {
 				return nil, err
@@ -322,37 +311,23 @@ func compileNormalized(reg contract.Registry, live bool, bindings HostBindings, 
 				return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonUnresolvedAlias,
 					fmt.Sprintf("graph %q storage_alias %q has no host binding", g.ID, g.StorageAlias))
 			}
-			if gb.Disabled {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-					fmt.Sprintf("graph %q adapter is disabled", g.ID))
-			}
 			canonicalPath, err := validateLocalGraphPath(gb.ResolvedPath)
 			if err != nil {
 				return nil, err
 			}
-			if prevGraph, dup := seenRealPaths[canonicalPath]; dup {
-				return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonDuplicateKey,
-					fmt.Sprintf("graphs %q and %q resolve to the same local file %q", prevGraph, g.ID, canonicalPath))
+			gErr, gfErr := rmpfari.TryValidateGraphBinding(
+				g.ID, gb.Disabled, seenRealPaths[canonicalPath], gb.Capabilities.ReadOnlyPlan,
+				g.ExpectedIdentity != "" && g.ExpectedIdentity != gb.Identity,
+				g.RequireRevocation && !gb.Capabilities.Revocation,
+				maintByGraph[g.ID] && (!gb.Capabilities.WriterLock || !gb.Capabilities.ConditionalApply || !gb.Capabilities.SchedulerLockCompat),
+			)
+			if gfErr != nil || !gErr.Ok {
+				if gfErr != nil {
+					return nil, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidRegistry, "validate graph binding", gfErr)
+				}
+				return nil, contract.NewError(contract.ErrorKind(gErr.Kind), contract.ReasonCode(gErr.Reason), gErr.Message)
 			}
 			seenRealPaths[canonicalPath] = g.ID
-			if !gb.Capabilities.ReadOnlyPlan {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-					fmt.Sprintf("graph %q adapter %q lacks read-only plan capability", g.ID, gb.Capabilities.Adapter))
-			}
-			if g.ExpectedIdentity != "" && g.ExpectedIdentity != gb.Identity {
-				return nil, contract.NewError(contract.ErrKindConflict, contract.ReasonAliasChanged,
-					fmt.Sprintf("graph %q identity mismatch: expected %q got %q", g.ID, g.ExpectedIdentity, gb.Identity))
-			}
-			if g.RequireRevocation && !gb.Capabilities.Revocation {
-				return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-					fmt.Sprintf("graph %q requires claim revocation but adapter %q does not support it", g.ID, gb.Capabilities.Adapter))
-			}
-			if maintByGraph[g.ID] {
-				if !gb.Capabilities.WriterLock || !gb.Capabilities.ConditionalApply || !gb.Capabilities.SchedulerLockCompat {
-					return nil, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing,
-						fmt.Sprintf("graph %q has maintenance bindings but adapter %q lacks writer_lock/conditional_apply/scheduler_lock_compat", g.ID, gb.Capabilities.Adapter))
-				}
-			}
 			if err := pins.Put(PinRecord{Kind: "storage_alias", Alias: g.StorageAlias, ResolvedPath: canonicalPath, Epoch: g.Epoch}); err != nil {
 				return nil, err
 			}
@@ -414,34 +389,32 @@ func checkWorkflowStepsAndSelfWaits(r contract.Registry, targets map[string]cont
 			stepByID[st.ID] = st
 		}
 		for _, st := range wf.Steps {
-			if st.DeadlineS > 0 && st.DeadlineS > wf.DeadlineS {
-				return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidDuration,
-					fmt.Sprintf("workflow %q step %q deadline_s %d exceeds workflow deadline_s %d", wf.ID, st.ID, st.DeadlineS, wf.DeadlineS))
-			}
-			// A completion-only target cannot satisfy an acceptance join (docs/operations.md).
 			for _, predID := range st.After {
-				pred := stepByID[predID]
-				if predTarget, ok := targets[pred.Target]; ok && predTarget.Verify != contract.VerifyAccepted {
+				if pt, ok := targets[stepByID[predID].Target]; ok && pt.Verify != contract.VerifyAccepted {
 					return contract.NewError(contract.ErrKindInvalid, contract.ReasonVerifyLevelLow,
-						fmt.Sprintf("workflow %q step %q join predecessor %q uses completion-only target %q; acceptance join requires verify=accepted",
-							wf.ID, st.ID, predID, pred.Target))
+						fmt.Sprintf("workflow %q step %q join predecessor %q uses completion-only target %q; acceptance join requires verify=accepted", wf.ID, st.ID, predID, pt.ID))
 				}
 			}
+			var waitDL int64
+			var selfWait bool
 			if st.RequiresFresh != nil {
-				g := st.RequiresFresh
-				if g.WaitDeadlineS > 0 && g.WaitDeadlineS > wf.DeadlineS {
-					return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidDuration,
-						fmt.Sprintf("workflow %q step %q wait_deadline_s %d exceeds workflow deadline_s %d", wf.ID, st.ID, g.WaitDeadlineS, wf.DeadlineS))
-				}
-				// Reject obvious self-waits: guarded step targeting the same
-				// target that maintains one of its guarded claims.
-				for _, claimID := range g.Claims {
-					if m, ok := maint[g.Graph+"\x00"+claimID]; ok && m.Target == st.Target {
-						return contract.NewError(contract.ErrKindInvalid, contract.ReasonSelfWait,
-							fmt.Sprintf("workflow %q step %q self-waits on claim (%s,%s) maintained by same target %q",
-								wf.ID, st.ID, g.Graph, claimID, st.Target))
+				waitDL = st.RequiresFresh.WaitDeadlineS
+				for _, cid := range st.RequiresFresh.Claims {
+					if m, ok := maint[st.RequiresFresh.Graph+"\x00"+cid]; ok && m.Target == st.Target {
+						selfWait = true
+						break
 					}
 				}
+			}
+			code, err := rmpfari.TryValidateStepTimingAndSelfWait(st.DeadlineS, wf.DeadlineS, waitDL, st.RequiresFresh != nil, selfWait)
+			if err != nil {
+				return contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidDuration, "step validation", err)
+			}
+			switch code {
+			case "step_deadline", "wait_deadline":
+				return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidDuration, fmt.Sprintf("workflow %q step %q %s exceeds workflow deadline_s %d", wf.ID, st.ID, code, wf.DeadlineS))
+			case "self_wait":
+				return contract.NewError(contract.ErrKindInvalid, contract.ReasonSelfWait, fmt.Sprintf("workflow %q step %q self-waits on target %q", wf.ID, st.ID, st.Target))
 			}
 		}
 	}
@@ -524,25 +497,12 @@ func checkCrossWorkflowTopicCycles(wfs []contract.WorkflowSpec) error {
 // validateLocalGraphPath ensures host-bound graph paths are absolute, local
 // regular files with no symlink destination or path traversal (docs/vestigium.md).
 func validateLocalGraphPath(raw string) (string, error) {
-	if !utf8.ValidString(raw) {
-		return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidUTF8, "graph path contains invalid UTF-8")
+	syn, serr := rmpfari.TryValidateLocalGraphSyntax(raw, strings.ContainsRune(raw, 0), utf8.ValidString(raw), filepath.IsAbs(raw))
+	if serr != nil {
+		return "", contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidID, "graph path invalid", serr)
 	}
-	if strings.ContainsRune(raw, 0) {
-		return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "graph path contains NUL byte")
-	}
-	if strings.TrimSpace(raw) == "" {
-		return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonGraphMissing, "graph resolved_path must not be empty")
-	}
-	if strings.HasSuffix(raw, "/") || strings.HasSuffix(raw, string(filepath.Separator)) {
-		return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, fmt.Sprintf("graph path %q must reference a file, not a directory", raw))
-	}
-	if !filepath.IsAbs(raw) {
-		return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, fmt.Sprintf("graph path %q must be absolute", raw))
-	}
-	for _, part := range strings.Split(filepath.ToSlash(raw), "/") {
-		if part == ".." {
-			return "", contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, fmt.Sprintf("graph path %q contains disallowed '..'", raw))
-		}
+	if !syn.Ok {
+		return "", contract.NewError(contract.ErrorKind(syn.Kind), contract.ReasonCode(syn.Reason), syn.Message)
 	}
 	info, err := os.Lstat(raw)
 	if err != nil {
@@ -580,23 +540,16 @@ func MapStepInputs(step contract.StepSpec, eventData map[string]any, predRefs ma
 		}
 		switch v := raw.(type) {
 		case string:
-			if !utf8.ValidString(v) {
-				return nil, nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidUTF8,
-					fmt.Sprintf("step %q input %q contains invalid UTF-8", step.ID, field))
-			}
-			if len(v) > MaxScalarInputBytes {
-				return nil, nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge,
-					fmt.Sprintf("step %q input %q exceeds max scalar length %d", step.ID, field, MaxScalarInputBytes))
-			}
-			if v == ".." || strings.Contains(v, "../") || strings.Contains(v, `..\`) || strings.HasSuffix(v, "/..") || strings.HasSuffix(v, `\..`) {
-				return nil, nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
-					fmt.Sprintf("step %q input %q contains disallowed path traversal", step.ID, field))
-			}
-			for _, r := range v {
-				if r < 0x20 || r == 0x7f {
-					return nil, nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
-						fmt.Sprintf("step %q input %q contains control character", step.ID, field))
+			vr, err := rmpfari.TryValidateScalarString(v, utf8.ValidString(v))
+			if err != nil || !vr.Ok {
+				reason := contract.ReasonEnvelopeTooLarge
+				if !utf8.ValidString(v) {
+					reason = contract.ReasonInvalidUTF8
+				} else if vr.Reason != "" {
+					reason = contract.ReasonCode(vr.Reason)
 				}
+				return nil, nil, contract.NewError(contract.ErrKindInvalid, reason,
+					fmt.Sprintf("step %q input %q rejected scalar string", step.ID, field))
 			}
 			inputs[field] = v
 		case int64:

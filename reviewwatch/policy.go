@@ -2,13 +2,17 @@ package reviewwatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	rmpfari "github.com/WillBeebe/eventum/internal/fari5wave4/rmp"
 	"github.com/WillBeebe/mater/effect"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -341,76 +345,41 @@ func (r *Reconciler) evaluateSlotLocked(ctx context.Context, ob *ReviewObligatio
 		}
 	}
 
+	hasSafety := len(ob.Revocations) > 0 || ob.SafetyHoldReason != "" || hasActiveDissent(ob) || quorumRejected(ob, r.cfg.SignedReviewPolicy)
+	safetyRC := string(safetyHoldReasonCode(ob))
+	termOrSat := ob.Subject.StageTerminal || ob.Subject.Settled || hasSatisfiedQuorum(ob, r.cfg.SignedReviewPolicy)
+	followJob := ob.ActiveJob != nil && !ob.ActiveJob.Terminal && !ob.ActiveJob.LossConfirmed && isActiveJobStatus(ob.ActiveJob.Status)
+	br, err := rmpfari.TryClassifySlotEvaluation(len(ob.Incidents) > 0, string(ob.State), ob.Subject.RequiresWitness, ob.Subject.RequiresQuorum, hasSafety, safetyRC, termOrSat, followJob, isTerminalAssignmentLoss(ob))
+	if err != nil {
+		return DecisionRecord{}, fmt.Errorf("classify slot evaluation: %w", err)
+	}
+
 	var dec DecisionRecord
-	switch {
-	case len(ob.Incidents) > 0 || ob.State == StateIncidentOpened:
-		ob.State = StateIncidentOpened
-		if len(ob.Incidents) > 0 {
-			ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.Incidents[len(ob.Incidents)-1].Detail)
-		}
-		dec = DecisionRecord{
-			SlotKey:        ob.SlotKey,
-			Action:         "open_incident",
-			State:          StateIncidentOpened,
-			ReasonCode:     contract.ReasonLateAfterTerminal,
-			Explanation:    "dissent or revocation arrived after stage settlement; incident recorded without rewriting history",
-			NeedsAttention: true,
-			EvaluatedAt:    now,
-		}
-
-	case !ob.Subject.RequiresWitness && !ob.Subject.RequiresQuorum:
-		ob.State = StateNoOpUnwitnessed
-		dec = DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "noop_unwitnessed",
-			State:       StateNoOpUnwitnessed,
-			Explanation: "subject does not require witness or quorum",
-			EvaluatedAt: now,
-		}
-
-	case len(ob.Revocations) > 0 || ob.SafetyHoldReason != "" || hasActiveDissent(ob) || quorumRejected(ob, r.cfg.SignedReviewPolicy):
-		ob.State = StateSafetyHold
-		ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.PriorRejectionReason, ob.SafetyHoldReason, "safety hold active")
-		dec = DecisionRecord{
-			SlotKey:        ob.SlotKey,
-			Action:         "safety_hold",
-			State:          StateSafetyHold,
-			ReasonCode:     safetyHoldReasonCode(ob),
-			Explanation:    "preserved safety hold due to dissent, revocation, quorum rejection, or invalid signature",
-			NeedsAttention: true,
-			EvaluatedAt:    now,
-		}
-
-	case ob.Subject.StageTerminal || ob.Subject.Settled || hasSatisfiedQuorum(ob, r.cfg.SignedReviewPolicy):
-		ob.State = StateNoOpTerminal
-		dec = DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "noop_terminal",
-			State:       StateNoOpTerminal,
-			Explanation: "valid verdict or terminal stage state satisfied; no wake or repair permitted",
-			EvaluatedAt: now,
-		}
-
-	case ob.ActiveJob != nil && !ob.ActiveJob.Terminal && !ob.ActiveJob.LossConfirmed && isActiveJobStatus(ob.ActiveJob.Status):
-		ob.State = StateFollowJob
-		dec = DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "follow_job",
-			State:       StateFollowJob,
-			ReasonCode:  contract.ReasonWaitingDependency,
-			Explanation: fmt.Sprintf("following active BuildBroker job %q (%s) with zero model wakes", ob.ActiveJob.JobID, ob.ActiveJob.Status),
-			EvaluatedAt: now,
-		}
-
-	case isTerminalAssignmentLoss(ob):
+	switch br.Branch {
+	case "confirmed_loss":
 		var err error
 		dec, err = r.handleConfirmedAssignmentLoss(ctx, ob, caps, now, report)
 		if err != nil {
 			return dec, err
 		}
-
-	default:
+	case "silent":
 		dec = r.handleSilentAssignment(ctx, ob, now, report)
+	default:
+		ob.State = ObligationState(br.State)
+		if br.Branch == "incident" && len(ob.Incidents) > 0 {
+			ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.Incidents[len(ob.Incidents)-1].Detail)
+		} else if br.Branch == "safety_hold" {
+			ob.BlockedReason = firstNonEmpty(ob.BlockedReason, ob.PriorRejectionReason, ob.SafetyHoldReason, "safety hold active")
+		}
+		exp := br.Explanation
+		if br.Branch == "follow_job" && ob.ActiveJob != nil {
+			exp = fmt.Sprintf("following active BuildBroker job %q (%s) with zero model wakes", ob.ActiveJob.JobID, ob.ActiveJob.Status)
+		}
+		dec = DecisionRecord{
+			SlotKey: ob.SlotKey, Action: br.Action, State: ob.State,
+			ReasonCode: contract.ReasonCode(br.ReasonCode), Explanation: exp,
+			NeedsAttention: br.NeedsAttention, EvaluatedAt: now,
+		}
 	}
 
 	if err := r.persistEvaluationIfChanged(ctx, before, ob, dec, now, true); err != nil {
@@ -420,61 +389,31 @@ func (r *Reconciler) evaluateSlotLocked(ctx context.Context, ob *ReviewObligatio
 }
 
 func (r *Reconciler) handleConfirmedAssignmentLoss(ctx context.Context, ob *ReviewObligation, caps nectere.ReviewPortCapabilities, now time.Time, report *ReconcileReport) (DecisionRecord, error) {
-	if ob.CurrentAssignment != nil && ob.CurrentAssignment.ProcessExitedAfterVerdict && hasValidApprovalForArtifact(ob) {
-		ob.State = StateNoOpTerminal
-		return DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "noop_terminal",
-			State:       StateNoOpTerminal,
-			Explanation: "worker process exited after valid verdict; verdict preserved",
-			EvaluatedAt: now,
-		}, nil
-	}
-	if ob.Slot.GuidedPin || ob.Slot.PinnedReviewer != "" || !ob.Slot.PolicyAllowsSubstitution {
-		reason := "slot policy forbids automatic substitution (guided or pinned reviewer)"
-		ob.State = StateNeedsAttention
-		ob.BlockedReason = reason
-		return DecisionRecord{
-			SlotKey:        ob.SlotKey,
-			Action:         "blocked_substitution_policy",
-			State:          StateNeedsAttention,
-			ReasonCode:     contract.ReasonPolicyWidening,
-			Explanation:    reason,
-			NeedsAttention: true,
-			EvaluatedAt:    now,
-		}, nil
-	}
-	assignID := ""
+	var assignID string
+	var exitedAfter, relConf, revConf bool
 	if ob.CurrentAssignment != nil {
 		assignID = strings.TrimSpace(ob.CurrentAssignment.AssignmentID)
+		exitedAfter = ob.CurrentAssignment.ProcessExitedAfterVerdict
+		relConf = ob.CurrentAssignment.ReleaseConfirmed
+		revConf = ob.CurrentAssignment.RevocationConfirmed
 	}
-	if ob.Epoch == 0 || assignID == "" {
-		reason := "confirmed assignment loss missing mandatory CAS preconditions (expected_epoch and expected_assignment)"
-		ob.State = StateNeedsAttention
-		ob.BlockedReason = reason
+	guard, err := rmpfari.TryEvalConfirmedLossGuard(exitedAfter, hasValidApprovalForArtifact(ob), ob.Slot.GuidedPin, strings.TrimSpace(ob.Slot.PinnedReviewer) != "", ob.Slot.PolicyAllowsSubstitution, ob.Epoch, assignID != "", relConf, revConf)
+	if err != nil {
+		return DecisionRecord{}, fmt.Errorf("eval confirmed loss guard: %w", err)
+	}
+	if guard.Branch == "return" {
+		ob.State = ObligationState(guard.State)
+		if guard.NeedsAttention {
+			ob.BlockedReason = guard.Explanation
+		}
 		return DecisionRecord{
-			SlotKey:        ob.SlotKey,
-			Action:         "blocked_missing_precondition",
-			State:          StateNeedsAttention,
-			ReasonCode:     contract.ReasonPreconditionRequired,
-			Explanation:    reason,
-			NeedsAttention: true,
-			EvaluatedAt:    now,
+			SlotKey: ob.SlotKey, Action: guard.Action, State: ob.State,
+			ReasonCode: contract.ReasonCode(guard.ReasonCode), Explanation: guard.Explanation,
+			NeedsAttention: guard.NeedsAttention, EvaluatedAt: now,
 		}, nil
 	}
-
-	reasonCode := nectere.RepairReasonConfirmedTerminalLoss
-	reasonRef := "confirmed_terminal_loss"
-	if ob.CurrentAssignment != nil {
-		switch {
-		case ob.CurrentAssignment.ReleaseConfirmed:
-			reasonCode = nectere.RepairReasonExplicitRelease
-			reasonRef = "confirmed_explicit_release"
-		case ob.CurrentAssignment.RevocationConfirmed:
-			reasonCode = nectere.RepairReasonAuthorizedRevocation
-			reasonRef = "confirmed_authorized_revocation"
-		}
-	}
+	reasonCode := guard.RepairReasonCode
+	reasonRef := guard.RepairReasonRef
 
 	req, err := nectere.NewRepairPendingSlotRequest("", ob.Subject, ob.Slot, ob.Epoch, assignID, reasonRef)
 	if err != nil {
@@ -847,119 +786,48 @@ func (r *Reconciler) applyRepairResult(ctx context.Context, ob *ReviewObligation
 	obNext.PendingEffectKey = ""
 	obNext.UpdatedAt = now
 
-	var dec DecisionRecord
-	shouldWake := false
-
-	switch res.Outcome {
-	case nectere.RepairApplied:
+	hasSafety := len(obNext.Revocations) > 0 || obNext.SafetyHoldReason != "" || hasActiveDissent(&obNext) || quorumRejected(&obNext, r.cfg.SignedReviewPolicy)
+	hasBlocked := strings.TrimSpace(res.BlockedReason) != ""
+	rd, err := rmpfari.TryClassifyRepairOutcome(string(res.Outcome), string(res.SlotStatus), hasSafety, string(safetyHoldReasonCode(&obNext)), hasBlocked, r.cfg.WakeHook != nil)
+	if err != nil {
+		return DecisionRecord{}, fmt.Errorf("classify repair outcome: %w", err)
+	}
+	obNext.State = ObligationState(rd.State)
+	shouldWake := rd.ModelWake
+	exp := rd.Explanation
+	if rd.UseCallerExplanation {
+		exp = res.BlockedReason
+	}
+	blockedMsg := rd.BlockedReason
+	if rd.UseCallerBlocked {
+		blockedMsg = res.BlockedReason
+	}
+	if rd.Applied {
 		obNext.RepairCount++
 		if res.Epoch > obNext.Epoch {
 			obNext.Epoch = res.Epoch
 		}
-		obNext.State = StateRepairPending
 		obNext.BlockedReason = ""
 		obNext.CurrentAssignment = &nectere.ReviewAssignment{
-			AssignmentID: res.AssignmentID,
-			Epoch:        obNext.Epoch,
-			Reviewer: nectere.ReviewerIdentity{
-				MemberName: res.ReviewerID,
-				Eligible:   true,
-				Active:     true,
-			},
-			State:      nectere.AssignmentAssigned,
-			AssignedAt: now,
-			ReasonRef:  res.ReasonRef,
+			AssignmentID: res.AssignmentID, Epoch: obNext.Epoch,
+			Reviewer: nectere.ReviewerIdentity{MemberName: res.ReviewerID, Eligible: true, Active: true},
+			State: nectere.AssignmentAssigned, AssignedAt: now, ReasonRef: res.ReasonRef,
 		}
-		obNext.ProbedAssignmentID = res.AssignmentID
-		obNext.ProbeCount = 0
-		obNext.LastProbeAt = nil
-		obNext.NextProbeAt = nil
+		obNext.ProbedAssignmentID, obNext.ProbeCount, obNext.LastProbeAt, obNext.NextProbeAt = res.AssignmentID, 0, nil, nil
 		updateLastProgress(&obNext.LastProgressAt, now)
-		shouldWake = r.cfg.WakeHook != nil
-		dec = DecisionRecord{
-			SlotKey:       obNext.SlotKey,
-			Action:        "repair_applied",
-			State:         StateRepairPending,
-			Explanation:   fmt.Sprintf("repaired slot safely to %q (epoch %d)", res.ReviewerID, obNext.Epoch),
-			ModelWake:     shouldWake,
-			EffectKey:     intent.EffectKey,
-			RepairOutcome: res.Outcome,
-			EvaluatedAt:   now,
-		}
-
-	case nectere.RepairAlreadyFilled:
-		if len(obNext.Revocations) > 0 || obNext.SafetyHoldReason != "" || hasActiveDissent(&obNext) || quorumRejected(&obNext, r.cfg.SignedReviewPolicy) {
-			obNext.State = StateSafetyHold
-			obNext.BlockedReason = firstNonEmpty(obNext.BlockedReason, obNext.PriorRejectionReason, obNext.SafetyHoldReason, "safety hold active")
-			dec = DecisionRecord{
-				SlotKey:        obNext.SlotKey,
-				Action:         "safety_hold",
-				State:          StateSafetyHold,
-				ReasonCode:     safetyHoldReasonCode(&obNext),
-				Explanation:    "preserved safety hold after destination reported slot already filled",
-				NeedsAttention: true,
-				EffectKey:      intent.EffectKey,
-				RepairOutcome:  res.Outcome,
-				EvaluatedAt:    now,
-			}
-		} else {
-			obNext.State = StateNoOpTerminal
-			obNext.BlockedReason = ""
-			dec = DecisionRecord{
-				SlotKey:       obNext.SlotKey,
-				Action:        "repair_already_filled",
-				State:         StateNoOpTerminal,
-				Explanation:   "slot already filled cleanly at destination; preserved existing outcome",
-				EffectKey:     intent.EffectKey,
-				RepairOutcome: res.Outcome,
-				EvaluatedAt:   now,
-			}
-		}
-
-	case nectere.RepairSuperseded:
-		obNext.State = StateSuperseded
-		dec = DecisionRecord{
-			SlotKey:       obNext.SlotKey,
-			Action:        "repair_superseded",
-			State:         StateSuperseded,
-			ReasonCode:    contract.ReasonStaleEpoch,
-			Explanation:   firstNonEmpty(res.BlockedReason, "repair superseded by newer epoch or subject"),
-			EffectKey:     intent.EffectKey,
-			RepairOutcome: res.Outcome,
-			EvaluatedAt:   now,
-		}
-
-	default:
-		if res.SlotStatus == nectere.SlotDissentHeld || res.SlotStatus == nectere.SlotRevoked ||
-			len(obNext.Revocations) > 0 || obNext.SafetyHoldReason != "" || hasActiveDissent(&obNext) || quorumRejected(&obNext, r.cfg.SignedReviewPolicy) {
-			obNext.State = StateSafetyHold
-			obNext.BlockedReason = firstNonEmpty(obNext.BlockedReason, obNext.PriorRejectionReason, obNext.SafetyHoldReason, res.BlockedReason, "safety hold active")
-			dec = DecisionRecord{
-				SlotKey:        obNext.SlotKey,
-				Action:         "safety_hold",
-				State:          StateSafetyHold,
-				ReasonCode:     safetyHoldReasonCode(&obNext),
-				Explanation:    firstNonEmpty(res.BlockedReason, "repair blocked due to active dissent or revocation safety hold"),
-				NeedsAttention: true,
-				EffectKey:      intent.EffectKey,
-				RepairOutcome:  res.Outcome,
-				EvaluatedAt:    now,
-			}
-		} else {
-			obNext.State = StateNeedsAttention
-			obNext.BlockedReason = firstNonEmpty(res.BlockedReason, "repair blocked at destination")
-			dec = DecisionRecord{
-				SlotKey:        obNext.SlotKey,
-				Action:         "repair_blocked",
-				State:          StateNeedsAttention,
-				ReasonCode:     contract.ReasonRejected,
-				Explanation:    obNext.BlockedReason,
-				NeedsAttention: true,
-				EffectKey:      intent.EffectKey,
-				RepairOutcome:  res.Outcome,
-				EvaluatedAt:    now,
-			}
-		}
+		exp = fmt.Sprintf("repaired slot safely to %q (epoch %d)", res.ReviewerID, obNext.Epoch)
+	} else if obNext.State == StateSafetyHold {
+		obNext.BlockedReason = firstNonEmpty(obNext.BlockedReason, obNext.PriorRejectionReason, obNext.SafetyHoldReason, res.BlockedReason, blockedMsg)
+	} else if obNext.State == StateNeedsAttention {
+		obNext.BlockedReason = blockedMsg
+	} else if obNext.State == StateNoOpTerminal {
+		obNext.BlockedReason = ""
+	}
+	dec := DecisionRecord{
+		SlotKey: obNext.SlotKey, Action: rd.Action, State: obNext.State,
+		ReasonCode: contract.ReasonCode(rd.ReasonCode), Explanation: exp,
+		NeedsAttention: rd.NeedsAttention, ModelWake: shouldWake,
+		EffectKey: intent.EffectKey, RepairOutcome: res.Outcome, EvaluatedAt: now,
 	}
 
 	if err := r.cfg.Store.SaveRepairIntentAndObligation(ctx, *intent, obNext); err != nil {
@@ -989,37 +857,23 @@ func (r *Reconciler) handleSilentAssignment(ctx context.Context, ob *ReviewOblig
 	} else {
 		refTime = ob.UpdatedAt
 	}
-	if !refTime.IsZero() && now.Before(refTime) {
-		ob.State = StateProbeScheduled
-		return DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "clock_regression_hold",
-			State:       StateProbeScheduled,
-			ReasonCode:  contract.ReasonClockRegression,
-			Explanation: "injected clock behind last observed progress; preserving probe budget",
-			EvaluatedAt: now,
-		}
-	}
-	dueAt := refTime.Add(r.cfg.ProbeInitialInterval)
+	var nextNS int64
 	if ob.NextProbeAt != nil {
-		dueAt = *ob.NextProbeAt
+		nextNS = ob.NextProbeAt.UTC().UnixNano()
 	}
-	if now.Before(dueAt) {
-		ob.State = StateProbeScheduled
-		if ob.NextProbeAt == nil {
-			t := dueAt
-			ob.NextProbeAt = &t
-		}
-		return DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "wait_probe_window",
-			State:       StateProbeScheduled,
-			Explanation: "awaiting next backoff check without swapping reviewer",
-			EvaluatedAt: now,
-		}
+	sd, err := rmpfari.TryEvalSilentProbeStep(!refTime.IsZero(), refTime.UTC().UnixNano(), now.UTC().UnixNano(), ob.NextProbeAt != nil, nextNS, int64(r.cfg.ProbeInitialInterval), int64(ob.ProbeCount), int64(r.cfg.MaxProbesPerAssignment), int64(r.cfg.BackoffMultiplier))
+	if err != nil {
+		ob.State = StateNeedsAttention
+		ob.BlockedReason = err.Error()
+		return DecisionRecord{SlotKey: ob.SlotKey, Action: "needs_attention_error", State: StateNeedsAttention, ReasonCode: contract.ReasonRejected, Explanation: err.Error(), NeedsAttention: true, EvaluatedAt: now}
 	}
-	if ob.ProbeCount < r.cfg.MaxProbesPerAssignment {
-		probeNum := ob.ProbeCount + 1
+	ob.State = ObligationState(sd.State)
+	if sd.BlockedReason != "" {
+		ob.BlockedReason = sd.BlockedReason
+	}
+	exp := sd.Explanation
+	if sd.SendProbe {
+		probeNum := int(sd.NewProbeCount)
 		probeID := computeProbeID(ob.SlotKey, ob.Epoch, assignID, probeNum)
 		if !slices.Contains(ob.SentProbeIDs, probeID) {
 			ob.SentProbeIDs = append(ob.SentProbeIDs, probeID)
@@ -1031,52 +885,45 @@ func (r *Reconciler) handleSilentAssignment(ctx context.Context, ob *ReviewOblig
 		ob.ProbeCount = probeNum
 		tNow := now
 		ob.LastProbeAt = &tNow
-		backoff := r.cfg.ProbeInitialInterval
-		for i := 1; i < probeNum; i++ {
-			backoff *= time.Duration(r.cfg.BackoffMultiplier)
-		}
-		nextDue := now.Add(backoff)
-		ob.NextProbeAt = &nextDue
-		ob.State = StateProbeScheduled
-		return DecisionRecord{
-			SlotKey:     ob.SlotKey,
-			Action:      "probe_sent",
-			State:       StateProbeScheduled,
-			Explanation: fmt.Sprintf("sent deduplicated probe %d/%d (%s); elapsed time never authorizes reviewer swap", probeNum, r.cfg.MaxProbesPerAssignment, probeID),
-			EvaluatedAt: now,
-		}
+		exp = fmt.Sprintf("sent deduplicated probe %d/%d (%s); elapsed time never authorizes reviewer swap", probeNum, r.cfg.MaxProbesPerAssignment, probeID)
 	}
-	ob.State = StateNeedsAttention
-	ob.BlockedReason = "silent_assignment_probe_budget_exhausted_time_never_authorizes_swap"
+	if sd.SetNextDue {
+		t := time.Unix(0, sd.NextDueNs).UTC()
+		ob.NextProbeAt = &t
+	}
 	return DecisionRecord{
-		SlotKey:        ob.SlotKey,
-		Action:         "needs_attention_silence",
-		State:          StateNeedsAttention,
-		ReasonCode:     contract.ReasonDeadlineExceeded,
-		Explanation:    "bounded probe budget exhausted on silent assignment; time alone never swaps reviewers",
-		NeedsAttention: true,
-		EvaluatedAt:    now,
+		SlotKey: ob.SlotKey, Action: sd.Action, State: ob.State,
+		ReasonCode: contract.ReasonCode(sd.ReasonCode), Explanation: exp,
+		NeedsAttention: sd.NeedsAttention, EvaluatedAt: now,
 	}
 }
 
 func isActiveJobStatus(st nectere.BuildBrokerJobStatus) bool {
-	return st == nectere.JobStatusQueued || st == nectere.JobStatusRunning || st == nectere.JobStatusWaitingDep
+	ok, err := rmpfari.TryIsActiveJobStatus(string(st))
+	return err == nil && ok
 }
 
 func isTerminalAssignmentLoss(ob *ReviewObligation) bool {
+	var hasA, lC, relC, revC bool
+	var st string
 	if ob.CurrentAssignment != nil {
-		a := ob.CurrentAssignment
-		if a.LossConfirmed || a.ReleaseConfirmed || a.RevocationConfirmed ||
-			a.State == nectere.AssignmentLost || a.State == nectere.AssignmentReleased || a.State == nectere.AssignmentRevoked {
-			return true
-		}
+		hasA, lC, relC, revC, st = true, ob.CurrentAssignment.LossConfirmed, ob.CurrentAssignment.ReleaseConfirmed, ob.CurrentAssignment.RevocationConfirmed, string(ob.CurrentAssignment.State)
 	}
-	return ob.ActiveJob != nil && ob.ActiveJob.LossConfirmed
+	hasJ := ob.ActiveJob != nil
+	jLoss := hasJ && ob.ActiveJob.LossConfirmed
+	ok, err := rmpfari.TryIsTerminalAssignmentLoss(hasA, lC, relC, revC, st, hasJ, jLoss)
+	return err == nil && ok
 }
 
 func hasActiveDissent(ob *ReviewObligation) bool {
-	for _, v := range ob.Verdicts {
-		if v.Decision == nectere.VerdictDissent || v.Decision == nectere.VerdictEarlyReject || !v.Approve {
+	for i := 0; i < len(ob.Verdicts); i += 128 {
+		end := min(i+128, len(ob.Verdicts))
+		decs, apps := make([]string, end-i), make([]bool, end-i)
+		for j, v := range ob.Verdicts[i:end] {
+			decs[j], apps[j] = string(v.Decision), v.Approve
+		}
+		ok, err := rmpfari.TryHasActiveDissent(decs, apps)
+		if err != nil || ok {
 			return true
 		}
 	}
@@ -1084,78 +931,83 @@ func hasActiveDissent(ob *ReviewObligation) bool {
 }
 
 func hasValidApprovalForArtifact(ob *ReviewObligation) bool {
-	for _, v := range ob.Verdicts {
-		if v.Approve && v.Decision != nectere.VerdictDissent && v.Decision != nectere.VerdictRevoke &&
-			v.SignatureStatus != nectere.SignatureInvalid {
+	for i := 0; i < len(ob.Verdicts); i += 128 {
+		end := min(i+128, len(ob.Verdicts))
+		decs, apps, sigs := make([]string, end-i), make([]bool, end-i), make([]string, end-i)
+		for j, v := range ob.Verdicts[i:end] {
+			decs[j], apps[j], sigs[j] = string(v.Decision), v.Approve, string(v.SignatureStatus)
+		}
+		ok, err := rmpfari.TryHasValidApproval(decs, apps, sigs)
+		if err != nil {
+			return false
+		}
+		if ok {
 			return true
 		}
 	}
 	return false
 }
 
+func collectGradedReviews(ob *ReviewObligation, policy *nex.GradedReviewPolicy, approveOnly bool) (int64, int64, int64, bool, bool, bool) {
+	b, _ := rmpfari.TryReviewQuorumBounds(ob.Subject.RequiresQuorum, int64(ob.Subject.QuorumRequiredM), int64(ob.Subject.QuorumTotalN))
+	needed, totalN := max(int(b.F0), 1), max(int(b.F1), max(int(b.F0), 1))
+	approvers := make(map[string]struct{})
+	var graded []nex.GradedReview
+	for _, v := range ob.Verdicts {
+		if v.SignatureStatus == nectere.SignatureInvalid || (approveOnly && !v.Approve) {
+			continue
+		}
+		if approveOnly {
+			approvers[firstNonEmpty(v.Reviewer.MemberName, v.VerdictID)] = struct{}{}
+		}
+		if v.SignedReview != nil {
+			graded = append(graded, *v.SignedReview)
+		}
+	}
+	evalOK, rej, acc := true, false, false
+	if policy != nil && len(graded) > 0 {
+		res, err := (nex.WitnessQuorum{RequiredM: needed, TotalN: totalN}).EvaluateQuorumWithContext(graded, *policy, ob.Subject.WorkerModelFamily)
+		evalOK = err == nil
+		rej = err == nil && res.Status == nex.QuorumRejected
+		acc = err == nil && res.Status == nex.QuorumAccepted
+	}
+	return int64(needed), int64(len(approvers)), int64(len(graded)), evalOK, rej, acc
+}
+
 func quorumRejected(ob *ReviewObligation, policy *nex.GradedReviewPolicy) bool {
 	if policy == nil {
 		return false
 	}
-	var graded []nex.GradedReview
-	for _, v := range ob.Verdicts {
-		if v.SignedReview != nil && v.SignatureStatus != nectere.SignatureInvalid {
-			graded = append(graded, *v.SignedReview)
-		}
-	}
-	if len(graded) == 0 {
-		return false
-	}
-	needed := 1
-	if ob.Subject.RequiresQuorum && ob.Subject.QuorumRequiredM > 1 {
-		needed = ob.Subject.QuorumRequiredM
-	}
-	q := nex.WitnessQuorum{RequiredM: needed, TotalN: maxInt(ob.Subject.QuorumTotalN, needed)}
-	res, err := q.EvaluateQuorumWithContext(graded, *policy, ob.Subject.WorkerModelFamily)
-	return err != nil || res.Status == nex.QuorumRejected
+	_, _, nGraded, evalOK, rej, _ := collectGradedReviews(ob, policy, false)
+	ok, err := rmpfari.TryIsReviewQuorumRejected(true, nGraded, evalOK, rej)
+	return err != nil || ok
 }
 
 func hasSatisfiedQuorum(ob *ReviewObligation, policy *nex.GradedReviewPolicy) bool {
-	if len(ob.Revocations) > 0 || ob.SafetyHoldReason != "" || hasActiveDissent(ob) {
-		return false
-	}
-	approvers := make(map[string]struct{})
-	var graded []nex.GradedReview
-	for _, v := range ob.Verdicts {
-		if v.Approve && v.SignatureStatus != nectere.SignatureInvalid {
-			name := firstNonEmpty(v.Reviewer.MemberName, v.VerdictID)
-			approvers[name] = struct{}{}
-			if v.SignedReview != nil {
-				graded = append(graded, *v.SignedReview)
-			}
-		}
-	}
-	if len(approvers) == 0 {
-		return false
-	}
-	needed := 1
-	if ob.Subject.RequiresQuorum && ob.Subject.QuorumRequiredM > 1 {
-		needed = ob.Subject.QuorumRequiredM
-	}
-	if len(approvers) < needed {
-		return false
-	}
-	if policy != nil && len(graded) > 0 {
-		q := nex.WitnessQuorum{RequiredM: needed, TotalN: maxInt(ob.Subject.QuorumTotalN, needed)}
-		res, err := q.EvaluateQuorumWithContext(graded, *policy, ob.Subject.WorkerModelFamily)
-		if err != nil || res.Status != nex.QuorumAccepted {
-			return false
-		}
-	}
-	return true
+	needed, nApprovers, nGraded, evalOK, _, acc := collectGradedReviews(ob, policy, true)
+	ok, err := rmpfari.TryIsReviewQuorumSatisfied(len(ob.Revocations) > 0, ob.SafetyHoldReason != "", hasActiveDissent(ob), nApprovers, needed, policy != nil, nGraded, evalOK, acc)
+	return err == nil && ok
 }
 
 func safetyHoldReasonCode(ob *ReviewObligation) contract.ReasonCode {
 	if len(ob.Revocations) > 0 {
+		rc, err := rmpfari.TrySafetyHoldReasonCode(int64(len(ob.Revocations)), nil)
+		if err == nil {
+			return contract.ReasonCode(rc)
+		}
 		return contract.ReasonClaimRevoked
 	}
-	for _, sc := range ob.SignatureChecks {
-		if sc.Status == nectere.SignatureInvalid {
+	for i := 0; i < len(ob.SignatureChecks); i += 128 {
+		end := min(i+128, len(ob.SignatureChecks))
+		sigs := make([]string, end-i)
+		for j, sc := range ob.SignatureChecks[i:end] {
+			sigs[j] = string(sc.Status)
+		}
+		rc, err := rmpfari.TrySafetyHoldReasonCode(0, sigs)
+		if err != nil {
+			return contract.ReasonRejected
+		}
+		if contract.ReasonCode(rc) == contract.ReasonProofInvalid {
 			return contract.ReasonProofInvalid
 		}
 	}
@@ -1179,12 +1031,9 @@ func buildAttentionRows(obs []ReviewObligation) []OperatorAttentionRow {
 				satisfied = append(satisfied, fmt.Sprintf("%s:%s", v.SlotID, v.Reviewer.MemberName))
 			}
 		}
-		nextAction := "inspect_silent_or_blocked_assignment"
-		switch ob.State {
-		case StateSafetyHold:
-			nextAction = "operator_or_new_fix_required_for_dissent_or_revocation"
-		case StateIncidentOpened:
-			nextAction = "investigate_post_settlement_dissent_incident"
+		nextAction, err := rmpfari.TryBuildAttentionNextAction(string(ob.State))
+		if err != nil || nextAction == "" {
+			nextAction = "inspect_silent_or_blocked_assignment"
 		}
 		var lp *time.Time
 		if ob.LastProgressAt != nil {
@@ -1192,86 +1041,117 @@ func buildAttentionRows(obs []ReviewObligation) []OperatorAttentionRow {
 			lp = &t
 		}
 		rows = append(rows, OperatorAttentionRow{
-			SwarmID:         ob.Subject.SwarmID,
-			TaskName:        ob.Subject.TaskName,
-			StageID:         ob.Subject.StageID,
-			SlotID:          ob.Slot.SlotID,
-			Epoch:           ob.Epoch,
-			State:           ob.State,
-			ExpectedSubject: ob.Subject,
-			Pins: OperatorPinSummary{
-				RequiredFamily: ob.Slot.RequiredFamily,
-				PinnedReviewer: ob.Slot.PinnedReviewer,
-				GuidedPin:      ob.Slot.GuidedPin,
-			},
-			SatisfiedSlots:       satisfied,
-			BlockedReason:        firstNonEmpty(ob.BlockedReason, ob.SafetyHoldReason, "attention required"),
-			LastProgressAt:       lp,
-			ActiveJob:            cloneJobPtr(ob.ActiveJob),
-			NextSafeAction:       nextAction,
-			PriorRejectionReason: ob.PriorRejectionReason,
+			SwarmID: ob.Subject.SwarmID, TaskName: ob.Subject.TaskName, StageID: ob.Subject.StageID,
+			SlotID: ob.Slot.SlotID, Epoch: ob.Epoch, State: ob.State, ExpectedSubject: ob.Subject,
+			Pins: OperatorPinSummary{RequiredFamily: ob.Slot.RequiredFamily, PinnedReviewer: ob.Slot.PinnedReviewer, GuidedPin: ob.Slot.GuidedPin},
+			SatisfiedSlots: satisfied, BlockedReason: firstNonEmpty(ob.BlockedReason, ob.SafetyHoldReason, "attention required"),
+			LastProgressAt: lp, ActiveJob: cloneJobPtr(ob.ActiveJob), NextSafeAction: nextAction, PriorRejectionReason: ob.PriorRejectionReason,
 		})
 	}
 	return rows
 }
 
-func aggregateReportEvidence(report *ReconcileReport, obs []ReviewObligation) {
-	execSeen := make(map[string]struct{})
-	reviewSeen := make(map[string]struct{})
-	repeatSeen := make(map[string]struct{})
-	fencedSeen := make(map[string]struct{})
-	sigSeen := make(map[string]SignatureCheckRecord)
-
+func aggregateReportEvidence(report *ReconcileReport, obs []ReviewObligation) error {
+	var execIDs, histIDs, repIDs, fenIDs, sigIDs, sigSt []string
 	for _, ob := range obs {
-		for _, id := range ob.ActualExecutionIDs {
-			execSeen[id] = struct{}{}
-		}
+		execIDs = append(execIDs, ob.ActualExecutionIDs...)
 		for _, v := range ob.HistoricalVerdicts {
-			reviewSeen[v.VerdictID] = struct{}{}
+			histIDs = append(histIDs, v.VerdictID)
 		}
 		for _, v := range ob.RepeatAttestations {
-			repeatSeen[firstNonEmpty(v.AttestationID, v.VerdictID)] = struct{}{}
+			repIDs = append(repIDs, firstNonEmpty(v.AttestationID, v.VerdictID))
 		}
 		for _, v := range ob.FencedStaleVerdicts {
-			fencedSeen[v.VerdictID] = struct{}{}
+			fenIDs = append(fenIDs, v.VerdictID)
 		}
 		for _, sc := range ob.SignatureChecks {
-			sigSeen[sc.VerdictID] = sc
+			sigIDs = append(sigIDs, sc.VerdictID)
+			sigSt = append(sigSt, string(sc.Status))
 		}
 	}
-	report.ActualExecutions = len(execSeen)
-	report.DistinctReviews = len(reviewSeen)
-	report.RepeatAttestations = len(repeatSeen)
-	report.FencedStaleVerdicts = len(fencedSeen)
-	report.SignatureChecksTotal = len(sigSeen)
-	for _, sc := range sigSeen {
-		switch sc.Status {
-		case nectere.SignatureValid:
-			report.SignatureChecksValid++
-		case nectere.SignatureInvalid:
-			report.SignatureChecksInvalid++
+	maxLen := max(len(execIDs), len(histIDs), len(repIDs), len(fenIDs), len(sigIDs))
+	if maxLen <= 4096 {
+		agg, err := rmpfari.TryAggregateEvidenceCounts(execIDs, histIDs, repIDs, fenIDs, sigIDs, sigSt)
+		if err != nil {
+			return contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("aggregate report evidence: %v", err))
 		}
+		report.ActualExecutions, report.DistinctReviews, report.RepeatAttestations = int(agg.ActualExecutions), int(agg.DistinctReviews), int(agg.RepeatAttestations)
+		report.FencedStaleVerdicts, report.SignatureChecksTotal = int(agg.FencedStaleVerdicts), int(agg.SigTotal)
+		report.SignatureChecksValid, report.SignatureChecksInvalid = int(agg.SigValid), int(agg.SigInvalid)
+		return nil
 	}
+	type evBucket struct {
+		ex, hi, rp, fn, sg, st []string
+	}
+	nb := (maxLen / 2048) + 2
+	buckets := make([]evBucket, nb)
+	bucketFor := func(id string) int {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(id))
+		return int(h.Sum64() % uint64(nb))
+	}
+	for _, id := range execIDs {
+		b := bucketFor(id)
+		buckets[b].ex = append(buckets[b].ex, id)
+	}
+	for _, id := range histIDs {
+		b := bucketFor(id)
+		buckets[b].hi = append(buckets[b].hi, id)
+	}
+	for _, id := range repIDs {
+		b := bucketFor(id)
+		buckets[b].rp = append(buckets[b].rp, id)
+	}
+	for _, id := range fenIDs {
+		b := bucketFor(id)
+		buckets[b].fn = append(buckets[b].fn, id)
+	}
+	for i, id := range sigIDs {
+		b := bucketFor(id)
+		buckets[b].sg = append(buckets[b].sg, id)
+		buckets[b].st = append(buckets[b].st, sigSt[i])
+	}
+	var exC, hiC, rpC, fnC, sigT, sigV, sigI int
+	for _, bk := range buckets {
+		if len(bk.ex) == 0 && len(bk.hi) == 0 && len(bk.rp) == 0 && len(bk.fn) == 0 && len(bk.sg) == 0 {
+			continue
+		}
+		agg, err := rmpfari.TryAggregateEvidenceCounts(bk.ex, bk.hi, bk.rp, bk.fn, bk.sg, bk.st)
+		if err != nil {
+			return contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, fmt.Sprintf("aggregate report evidence: %v", err))
+		}
+		exC += int(agg.ActualExecutions)
+		hiC += int(agg.DistinctReviews)
+		rpC += int(agg.RepeatAttestations)
+		fnC += int(agg.FencedStaleVerdicts)
+		sigT += int(agg.SigTotal)
+		sigV += int(agg.SigValid)
+		sigI += int(agg.SigInvalid)
+	}
+	report.ActualExecutions, report.DistinctReviews, report.RepeatAttestations = exC, hiC, rpC
+	report.FencedStaleVerdicts, report.SignatureChecksTotal = fnC, sigT
+	report.SignatureChecksValid, report.SignatureChecksInvalid = sigV, sigI
+	return nil
+}
+
+func depsSHA(refs []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(refs, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 func subjectSuperseded(cur, next nectere.ReviewSubject) bool {
 	if cur.SwarmID == "" {
 		return false
 	}
-	if next.Generation > cur.Generation {
+	ok, err := rmpfari.TrySubjectSuperseded(true, cur.Generation, cur.ArtifactDigest, len(cur.DependencyRefs) > 0, depsSHA(cur.DependencyRefs), next.Generation, next.ArtifactDigest, len(next.DependencyRefs) > 0, depsSHA(next.DependencyRefs))
+	if err != nil {
 		return true
 	}
-	if cur.ArtifactDigest != "" && next.ArtifactDigest != "" && next.ArtifactDigest != cur.ArtifactDigest && next.Generation >= cur.Generation {
-		return true
-	}
-	if len(cur.DependencyRefs) > 0 && len(next.DependencyRefs) > 0 && !slices.Equal(cur.DependencyRefs, next.DependencyRefs) && next.Generation >= cur.Generation {
-		return true
-	}
-	return false
+	return ok
 }
 
 func isOlderSubject(cur, next nectere.ReviewSubject) bool {
-	return cur.Generation != 0 && next.Generation != 0 && next.Generation < cur.Generation
+	return rmpfari.IsOlderSubject(cur.Generation, next.Generation)
 }
 
 func mergeSubjectMetadata(dst *nectere.ReviewSubject, src nectere.ReviewSubject) {
@@ -1356,20 +1236,6 @@ func updateLastProgress(dst **time.Time, t time.Time) {
 	if *dst == nil || u.After(**dst) {
 		*dst = &u
 	}
-}
-
-func maxUint64(a, b uint64) uint64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func firstNonEmpty(vals ...string) string {

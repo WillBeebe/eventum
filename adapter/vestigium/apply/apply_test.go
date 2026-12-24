@@ -348,17 +348,20 @@ func TestCapabilitiesAndNegotiation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
-	if !caps.ReadOnlyPlan || !caps.ConditionalApply || !caps.WriterLock || !caps.SchedulerLockCompat {
-		t.Fatalf("expected live conditional apply capabilities on Unix, got %+v", caps)
-	}
-	if caps.Revocation {
-		t.Fatalf("expected honest Revocation=false for pinned vestigium/v1, got %+v", caps)
+	if !caps.ReadOnlyPlan || !caps.ConditionalApply || !caps.WriterLock || !caps.SchedulerLockCompat || !caps.Revocation {
+		t.Fatalf("expected live conditional apply + revocation capabilities on Unix, got %+v", caps)
 	}
 	if err := observe.NegotiateActivation(contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "a"}, true, caps); err != nil {
 		t.Fatalf("NegotiateActivation without revocation failed: %v", err)
 	}
-	if err := observe.NegotiateActivation(contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "a", RequireRevocation: true}, true, caps); !contract.IsReason(err, contract.ReasonCapabilityMissing) {
-		t.Fatalf("NegotiateActivation with RequireRevocation expected ReasonCapabilityMissing, got %v", err)
+	if err := observe.NegotiateActivation(contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "a", RequireRevocation: true}, true, caps); err != nil {
+		t.Fatalf("NegotiateActivation with RequireRevocation failed on %s: %v", observe.PinnedVestigiumVersion, err)
+	}
+	noRevCaps := caps
+	noRevCaps.Revocation = false
+	noRevCaps.UnavailableReasons = map[string]string{"revocation": "disabled in synthetic capability check"}
+	if err := observe.NegotiateActivation(contract.GraphSpec{ID: "release", Epoch: 1, StorageAlias: "a", RequireRevocation: true}, true, noRevCaps); !contract.IsReason(err, contract.ReasonCapabilityMissing) {
+		t.Fatalf("NegotiateActivation with Revocation=false expected ReasonCapabilityMissing, got %v", err)
 	}
 }
 
@@ -1595,6 +1598,117 @@ func TestRecoveryClassifiesAllFourMaterDispositions(t *testing.T) {
 		}
 		if got := env.claimOnDisk("assessment").Revision; got != 1 {
 			t.Fatalf("invalid extension mutated graph revision to %d, want 1", got)
+		}
+	})
+}
+
+func TestNativeVestigiumRevocationQuarantinesApplyAndRecover(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("verify_and_apply_quarantines_native_ancestor_revocation", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.recordObservations(env.t0)
+
+		env.clock.Advance(21600 * time.Second)
+		newEv := contract.FixtureEvidenceDigest("assessment", 2)
+		req, effKey, handle := env.makePrepareRequest("assessment", "check-assessment", 21600, true, newEv, env.clock.Now().UTC())
+
+		exec := testkit.NewScriptedExecutor(env.clock, nil, testkit.DefaultExecutorConfig())
+		targetSpec := contract.TargetSpec{
+			ID:            "check-assessment",
+			Pipeline:      "assess-check-v1",
+			ContentDigest: contract.FixtureEvidenceDigest("assess-check-v1", 1),
+			Verify:        contract.VerifyAccepted,
+			EffectMode:    contract.EffectModeReadOnly,
+		}
+		startedHandle, err := exec.Start(ctx, contract.Command{
+			EffectKey:        effKey,
+			RunKey:           req.Evidence.RunKey,
+			Namespace:        env.ref.Namespace,
+			StepID:           "assessment",
+			Iteration:        0,
+			MemberID:         "check-assessment",
+			Attempt:          1,
+			Target:           targetSpec,
+			EvidenceNode:     "verify",
+			InputFingerprint: req.ExpectedFingerprint,
+			DeadlineAt:       env.clock.Now().UTC().Add(5 * time.Minute),
+			PolicyDigest:     env.policyDig,
+			LeaseEpoch:       1,
+		})
+		if err != nil {
+			t.Fatalf("exec.Start: %v", err)
+		}
+		obs, err := exec.AcceptWithOutput(startedHandle, newEv)
+		if err != nil {
+			t.Fatalf("AcceptWithOutput: %v", err)
+		}
+		_ = handle
+		env.seedEffectRecord(effKey, req.Evidence.RunKey, "check-assessment", startedHandle, "", "", contract.EffectSubmitted)
+
+		if err := vestigium.Update(env.graphPath, func(g *vestigium.Graph) error {
+			_, err := g.RevokeClaim("source", "native revocation", "rev-native-1", env.clock.Now().UTC())
+			return err
+		}); err != nil {
+			t.Fatalf("RevokeClaim(source): %v", err)
+		}
+
+		ap, err := apply.New(apply.Config{Store: env.store, Clock: env.clock})
+		if err != nil {
+			t.Fatalf("apply.New: %v", err)
+		}
+		completedAt := env.clock.Now().UTC()
+		res, verr := ap.VerifyAndApply(ctx, apply.ApplyRequest{
+			Executor:                   exec,
+			Pins:                       contract.Pins{Namespace: env.ref.Namespace, RunKey: req.Evidence.RunKey, EffectKey: effKey, StepID: "assessment", Iteration: 0, Attempt: 1, Handle: startedHandle, TargetID: targetSpec.ID, Pipeline: targetSpec.Pipeline, TargetContentDigest: targetSpec.ContentDigest, PolicyDigest: env.policyDig, InputFingerprint: req.ExpectedFingerprint, EvidenceNode: "verify", RequiredLevel: contract.VerifyAccepted},
+			Observation:                obs,
+			RecordedHandle:             startedHandle,
+			RepairKey:                  req.RepairKey,
+			Attempt:                    1,
+			Graph:                      env.ref,
+			ClaimID:                    "assessment",
+			ExpectedPreimage:           req.ExpectedPreimage,
+			ExpectedAncestors:          req.ExpectedAncestors,
+			ExpectedFingerprint:        req.ExpectedFingerprint,
+			TargetWasExpiredAtDispatch: true,
+			Binding:                    req.Binding,
+			BindingDigest:              req.BindingDigest,
+			PolicyDigest:               env.policyDig,
+			ProposedAuthor:             "eventum-maintainer",
+			WriteTime:                  completedAt,
+		})
+		if !contract.IsReason(verr, contract.ReasonClaimRevoked) || res.Outcome.Status != contract.ApplyQuarantined {
+			t.Fatalf("expected ApplyQuarantined/ReasonClaimRevoked on native revocation, got outcome=%+v err=%v", res.Outcome, verr)
+		}
+	})
+
+	t.Run("recover_quarantines_native_revocation_prepared_intent", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.clock.Advance(21600 * time.Second)
+		apCrash, err := apply.New(apply.Config{Store: env.store, Clock: env.clock})
+		if err != nil {
+			t.Fatalf("apply.New: %v", err)
+		}
+		req, _, _ := env.makePrepareRequest("assessment", "check-assessment", 21600, true, contract.FixtureEvidenceDigest("assessment", 2), env.clock.Now().UTC())
+		intent, err := apCrash.PrepareIntent(ctx, req)
+		if err != nil {
+			t.Fatalf("PrepareIntent: %v", err)
+		}
+		if ins, err := env.store.PrepareApplyIntent(ctx, intent, env.clock.Now().UTC()); err != nil || !ins {
+			t.Fatalf("PrepareApplyIntent: ins=%v err=%v", ins, err)
+		}
+		if err := vestigium.Update(env.graphPath, func(g *vestigium.Graph) error {
+			_, err := g.RevokeClaim("assessment", "native target revoked", "rev-native-2", env.clock.Now().UTC())
+			return err
+		}); err != nil {
+			t.Fatalf("RevokeClaim(assessment): %v", err)
+		}
+
+		st := env.reopenStore()
+		apRec, _ := apply.New(apply.Config{Store: st, Clock: env.clock})
+		recs, err := apRec.Recover(ctx, env.ref, apply.RecoveryOptions{})
+		if err != nil || len(recs) != 1 || recs[0].Outcome.Status != contract.ApplyQuarantined || recs[0].Outcome.Reason != contract.ReasonClaimRevoked {
+			t.Fatalf("Recover = (%+v, err=%v), want ApplyQuarantined/ReasonClaimRevoked", recs, err)
 		}
 	})
 }

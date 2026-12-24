@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/contract"
+	rmpfari "github.com/WillBeebe/eventum/internal/fari5wave4/rmp"
 )
 
 type decisionArtifacts struct {
@@ -176,20 +177,12 @@ func matchMemberForInput(members map[string]contract.MemberState, stepID string,
 }
 
 func validateMatchedMember(m contract.MemberState, iteration, attempt int, inputEffectKey, payloadEffectKey contract.Key) error {
-	if m.Attempt == 0 || m.EffectKey == "" {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, fmt.Sprintf("step %s has no active attempt (attempt=%d)", m.StepID, m.Attempt))
+	res, err := rmpfari.TryValidateMatchedMember(int64(m.Attempt), int64(m.Iteration), string(m.EffectKey), int64(iteration), int64(attempt), string(inputEffectKey), string(payloadEffectKey))
+	if err != nil {
+		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, err.Error())
 	}
-	if iteration != m.Iteration {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, fmt.Sprintf("iteration mismatch for step %s: got %d want %d", m.StepID, iteration, m.Iteration))
-	}
-	if attempt > 0 && attempt != m.Attempt {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, fmt.Sprintf("stale attempt for step %s: got %d want %d", m.StepID, attempt, m.Attempt))
-	}
-	if inputEffectKey != "" && inputEffectKey != m.EffectKey {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, fmt.Sprintf("effect_key mismatch for step %s", m.StepID))
-	}
-	if payloadEffectKey == "" || payloadEffectKey != m.EffectKey {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, fmt.Sprintf("payload effect_key mismatch for step %s", m.StepID))
+	if !res.Ok {
+		return contract.NewError(contract.ErrorKind(res.Kind), contract.ReasonCode(res.Reason), fmt.Sprintf("%s (%s)", res.Message, m.StepID))
 	}
 	return nil
 }
@@ -212,74 +205,67 @@ func findMemberByEffectKey(members map[string]contract.MemberState, effectKey co
 }
 
 func verifyEvidencePins(state contract.WorkflowState, m contract.MemberState, ev contract.Evidence, policyDigest contract.Digest) error {
-	if !ev.Verified {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonProofMissing, "evidence verified flag is false")
+	effErr := contract.ValidateKey(ev.EffectKey)
+	outErr := contract.ValidateDigest(ev.OutputDigest)
+	res, err := rmpfari.TryVerifyEvidencePins(ev.Verified, int64(m.Attempt), string(m.EffectKey), effErr == nil, string(ev.RunKey), string(state.RunKey), string(ev.EffectKey), string(m.Handle), string(ev.Handle), string(ev.Level), string(m.RequiredLevel), string(policyDigest), string(ev.PolicyDigest), outErr == nil, ev.ReceiptRef)
+	if err != nil {
+		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, err.Error())
 	}
-	if m.Attempt == 0 || m.EffectKey == "" {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "cannot accept evidence for unstarted member without effect_key")
-	}
-	if err := contract.ValidateKey(ev.EffectKey); err != nil {
-		return contract.WrapError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "invalid evidence effect_key", err)
-	}
-	if ev.RunKey != state.RunKey {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "evidence run_key mismatch")
-	}
-	if ev.EffectKey != m.EffectKey {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "evidence effect_key mismatch")
-	}
-	if m.Handle != "" && ev.Handle != m.Handle {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "evidence handle mismatch")
-	}
-	if !ev.Level.Valid() {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonVerifyLevelLow, fmt.Sprintf("invalid evidence verify level %q", ev.Level))
-	}
-	if m.RequiredLevel == contract.VerifyAccepted && ev.Level != contract.VerifyAccepted {
-		return contract.NewError(contract.ErrKindDenied, contract.ReasonVerifyLevelLow, fmt.Sprintf("evidence level %q insufficient for required %q", ev.Level, m.RequiredLevel))
-	}
-	if policyDigest != "" && ev.PolicyDigest != policyDigest {
-		return contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "evidence policy_digest mismatch")
-	}
-	if err := contract.ValidateDigest(ev.OutputDigest); err != nil {
-		return err
-	}
-	if ev.ReceiptRef == "" {
-		return contract.NewError(contract.ErrKindInvalid, contract.ReasonProofMissing, "evidence receipt_ref must not be empty")
+	if !res.Ok {
+		if outErr != nil && res.Reason == "invalid_digest" {
+			return outErr
+		}
+		return contract.NewError(contract.ErrorKind(res.Kind), contract.ReasonCode(res.Reason), res.Message)
 	}
 	return nil
 }
 
 func allPredecessorsAccepted(members map[string]contract.MemberState, after []string) bool {
-	for _, predID := range after {
-		pm, ok := members[predID]
-		if !ok || pm.Status != contract.EffectAccepted || pm.ArtifactRef == nil {
-			return false
+	for start := 0; start < len(after); start += 64 {
+		end := start + 64
+		if end > len(after) {
+			end = len(after)
 		}
-		if pm.RequiredLevel != contract.VerifyAccepted {
+		chunk := after[start:end]
+		found, st, hasArt, lvls := make([]bool, len(chunk)), make([]string, len(chunk)), make([]bool, len(chunk)), make([]string, len(chunk))
+		for i, pid := range chunk {
+			pm, ok := members[pid]
+			found[i], st[i], hasArt[i], lvls[i] = ok, string(pm.Status), pm.ArtifactRef != nil, string(pm.RequiredLevel)
+		}
+		ok, err := rmpfari.TryAllPredecessorsAccepted(found, st, hasArt, lvls)
+		if err != nil || !ok {
 			return false
 		}
 	}
 	return true
 }
 
-func requiredStepBlockedByPredecessor(members map[string]contract.MemberState, stepMap map[string]contract.StepSpec, stepIDs []string) (contract.ReasonCode, bool) {
+func requiredStepBlockedByPredecessor(members map[string]contract.MemberState, stepMap map[string]contract.StepSpec, stepIDs []string) (contract.ReasonCode, bool, error) {
+	var opts []bool
+	var pSt, pRea []string
 	for _, sid := range stepIDs {
-		st := stepMap[sid]
-		m := members[sid]
-		if m.Optional {
-			continue
-		}
+		st, m := stepMap[sid], members[sid]
 		for _, predID := range st.After {
 			pm := members[predID]
-			if pm.Status == contract.EffectRejected || pm.Status == contract.EffectFailed || pm.Status == contract.EffectCancelled || pm.Status == contract.EffectSuperseded {
-				reason := pm.Reason
-				if reason == "" {
-					reason = contract.ReasonFailed
-				}
-				return reason, true
-			}
+			opts = append(opts, m.Optional)
+			pSt = append(pSt, string(pm.Status))
+			pRea = append(pRea, string(pm.Reason))
 		}
 	}
-	return "", false
+	for start := 0; start < len(opts); start += 256 {
+		end := start + 256
+		if end > len(opts) {
+			end = len(opts)
+		}
+		res, err := rmpfari.TryRequiredStepBlocked(opts[start:end], pSt[start:end], pRea[start:end])
+		if err != nil {
+			return "", false, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge, err.Error())
+		}
+		if res.F0 {
+			return contract.ReasonCode(res.F1), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func hasUnknownMember(members map[string]contract.MemberState) bool {
@@ -292,32 +278,20 @@ func hasUnknownMember(members map[string]contract.MemberState) bool {
 }
 
 func retryDelaySeconds(configured []int64, attempt int) int64 {
-	delays := configured
-	if len(delays) == 0 {
-		delays = DefaultRetryDelaysS
-	}
-	idx := attempt - 1
-	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(delays) {
-		idx = len(delays) - 1
-	}
-	d := delays[idx]
-	if d <= 0 {
+	d, err := rmpfari.TryRetryDelaySeconds(configured, int64(attempt))
+	if err != nil {
 		return 1
 	}
 	return d
 }
 
 func effectiveStepDeadline(createdAt, wfDeadline time.Time, st contract.StepSpec) time.Time {
-	if st.DeadlineS > 0 {
-		sd := createdAt.Add(time.Duration(st.DeadlineS) * time.Second).UTC()
-		if sd.Before(wfDeadline) {
-			return sd
-		}
+	cu, wu := createdAt.UTC(), wfDeadline.UTC()
+	res, err := rmpfari.TryEffectiveStepDeadline(cu.Unix(), int64(cu.Nanosecond()), wu.Unix(), int64(wu.Nanosecond()), st.DeadlineS)
+	if err != nil {
+		return wu
 	}
-	return wfDeadline.UTC()
+	return time.Unix(res.F0, res.F1).UTC()
 }
 
 func guardOwnerKey(runKey contract.Key, stepID string) string {
@@ -329,31 +303,33 @@ func deadLetterKey(kind string, originKey contract.Key, generation uint64) (cont
 }
 
 func addHandle(handles []contract.Handle, h contract.Handle) []contract.Handle {
-	if h == "" {
+	in := make([]string, len(handles))
+	for i, x := range handles {
+		in[i] = string(x)
+	}
+	got, err := rmpfari.TryAddHandleSorted(in, string(h))
+	if err != nil {
 		return handles
 	}
-	for _, existing := range handles {
-		if existing == h {
-			return handles
-		}
+	out := make([]contract.Handle, len(got))
+	for i, x := range got {
+		out[i] = contract.Handle(x)
 	}
-	out := append(slices.Clone(handles), h)
-	slices.Sort(out)
 	return out
 }
 
 func removeHandle(handles []contract.Handle, h contract.Handle) []contract.Handle {
-	if h == "" || len(handles) == 0 {
-		return handles
+	in := make([]string, len(handles))
+	for i, x := range handles {
+		in[i] = string(x)
 	}
-	out := make([]contract.Handle, 0, len(handles))
-	for _, existing := range handles {
-		if existing != h {
-			out = append(out, existing)
-		}
-	}
-	if len(out) == 0 {
+	got, err := rmpfari.TryRemoveHandleList(in, string(h))
+	if err != nil || len(got) == 0 {
 		return nil
+	}
+	out := make([]contract.Handle, len(got))
+	for i, x := range got {
+		out[i] = contract.Handle(x)
 	}
 	return out
 }
