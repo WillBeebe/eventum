@@ -15,7 +15,7 @@
   <a href="https://eventum.fyi/">Overview</a> ·
   <a href="https://eventum.fyi/engineering.html">Engineering</a> ·
   <a href="https://eventum.fyi/#loop">The Thinking Loop</a> ·
-  <a href="https://github.com/WillBeebe/eventum/tree/v0.1.1">Tag v0.1.1</a> ·
+  <a href="https://github.com/WillBeebe/eventum/tree/v0.3.0">Tag v0.3.0</a> ·
   <a href="DESIGN.md">Design Spec</a> ·
   <a href="docs/runtime.md">Runtime</a> ·
   <a href="docs/vestigium.md">Vestigium Integration</a> ·
@@ -40,7 +40,7 @@
 **Eventum** (`github.com/WillBeebe/eventum`) is a local, single-authority Go library and daemon (`cmd/eventum`) for coordinating independent agent graphs and evidence-backed maintenance plans without a broker, hosted service, model API key, or standing coordinator.
 
 > [!NOTE]
-> **Catena Core Ecosystem · Local v1 Qualified (`E00`–`E17` · `M0`–`M3` · `C01`–`C15` 15/15 PASS) + Opt-In M4 Federation Preview (`E18` · `C16`, disabled by default)** · Newest tag [`v0.1.1`](https://github.com/WillBeebe/eventum/tree/v0.1.1), with no GitHub release yet. Nectere 2.0.0 and Catena 1.0.1 use [`v0.1.0`](https://github.com/WillBeebe/eventum/tree/v0.1.0) · Go `1.26+` · Pure Go (`CGO_ENABLED=0`) · 4 direct dependencies (`modernc.org/sqlite`, `vestigium`, `nexum/v3`, `golang.org/x/sys`). No independent security audit has been completed, and the independent two-person pilot is still outstanding. Live companion capability gaps fail closed and are documented in [`docs/qualification.md`](docs/qualification.md) and [`docs/compatibility.md`](docs/compatibility.md).
+> **Catena Core Ecosystem · Local v1 Qualified (`E00`–`E17` · `M0`–`M3` · `C01`–`C15` 15/15 PASS) + Opt-In M4 Federation Preview (`E18` · `C16`, disabled by default)** · Newest tag [`v0.3.0`](https://github.com/WillBeebe/eventum/tree/v0.3.0), with no GitHub release yet. Nectere 2.5.2 uses it too. Catena 1.0.1 uses [`v0.1.0`](https://github.com/WillBeebe/eventum/tree/v0.1.0) · Go `1.26+` · Pure Go (`CGO_ENABLED=0`) · 4 direct dependencies (`modernc.org/sqlite`, `vestigium`, `nexum/v3`, `golang.org/x/sys`). No independent security audit has been completed, and the independent two-person pilot is still outstanding. Live companion capability gaps fail closed and are documented in [`docs/qualification.md`](docs/qualification.md) and [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Two Operator Semantics
 
@@ -90,7 +90,7 @@ Recorded in [`docs/qualification.md`](docs/qualification.md) on real on-disk `mo
 
 | Measurement | Observed Baseline | Hard Gate |
 | :--- | :--- | :--- |
-| Conformance matrix (`C01`–`C15`) | **15/15 PASS** (plus opt-in preview `C16`, disabled by default; 20 test packages at M3 qualification, 26 Go packages in current tree) | `0` lost inputs, `0` unauthorized writes, `0` duplicate repairs |
+| Conformance matrix (`C01`–`C15`) | **15/15 PASS** (plus opt-in preview `C16`, disabled by default; 20 test packages at M3 qualification, 43 Go packages in current tree) | `0` lost inputs, `0` unauthorized writes, `0` duplicate repairs |
 | Pure reducer decision throughput | **`2,518 ops/s`** (`p50 289.7 µs` · `p95 582.2 µs` · `p99 1.21 ms`) | Deterministic `1..LatestSeq` replay parity |
 | 1,000-claim offline revalidation plan (`PlanOffline`) | **`0.174 ms`** (`stale=99/1000`, `ready_frontier=9`, unrelated branches untouched) | Selective 1/10 branch propagation |
 | Durable journal ingest (`synchronous=FULL`, 10k events) | **`401 ops/s`** (`24.94 s` uncontended; `305.5 ops/s` under full-suite contention) | Zero lost acknowledged inputs across `SIGKILL` |
