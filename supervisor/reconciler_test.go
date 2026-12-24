@@ -351,11 +351,11 @@ func TestReconciler409ConflictNotSwallowedAndPausedSuppressesMutations(t *testin
 	}
 	// Reset reviewwatch state by advancing generation on obligation or running fresh obligation ID.
 	port.UpsertObligation("swm-409", nectere.WatchObligation{
-		ObligationID:  testObDispatch,
-		Class:         "task_lease",
-		Generation:    1,
-		Epoch:         2,
-		State:         "pending",
+		ObligationID:    testObDispatch,
+		Class:           "task_lease",
+		Generation:      1,
+		Epoch:           2,
+		State:           "pending",
 		TagMismatch:     true,
 		EligibleWorkers: 0,
 	})

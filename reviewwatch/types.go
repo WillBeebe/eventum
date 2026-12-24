@@ -26,15 +26,15 @@ import (
 type ObligationState string
 
 const (
-	StateNoOpUnwitnessed  ObligationState = "noop_unwitnessed"
-	StateNoOpTerminal     ObligationState = "noop_terminal"
-	StateFollowJob        ObligationState = "follow_job"
-	StateProbeScheduled   ObligationState = "probe_scheduled"
-	StateNeedsAttention   ObligationState = "needs_attention"
-	StateRepairPending    ObligationState = "repair_pending"
-	StateSafetyHold       ObligationState = "safety_hold"
-	StateSuperseded       ObligationState = "superseded"
-	StateIncidentOpened   ObligationState = "incident_opened"
+	StateNoOpUnwitnessed ObligationState = "noop_unwitnessed"
+	StateNoOpTerminal    ObligationState = "noop_terminal"
+	StateFollowJob       ObligationState = "follow_job"
+	StateProbeScheduled  ObligationState = "probe_scheduled"
+	StateNeedsAttention  ObligationState = "needs_attention"
+	StateRepairPending   ObligationState = "repair_pending"
+	StateSafetyHold      ObligationState = "safety_hold"
+	StateSuperseded      ObligationState = "superseded"
+	StateIncidentOpened  ObligationState = "incident_opened"
 )
 
 // RepairIntentStatus tracks two-store durability across Nectere repair calls.
@@ -120,32 +120,32 @@ type IncidentRecord struct {
 
 // RepairIntent persists intent + deterministic EffectKey BEFORE crossing to Nectere RepairPendingSlot.
 type RepairIntent struct {
-	EffectKey       string                            `json:"effect_key"`
-	CanonicalDigest string                            `json:"canonical_digest"`
-	SlotKey         string                            `json:"slot_key"`
-	SwarmID         string                            `json:"swarm_id"`
-	Request         nectere.RepairPendingSlotRequest  `json:"request"`
-	Status          RepairIntentStatus                `json:"status"`
-	Outcome         nectere.RepairOutcome             `json:"outcome,omitempty"`
-	Result          *nectere.RepairPendingSlotResult  `json:"result,omitempty"`
-	AttemptCount    int                               `json:"attempt_count"`
-	ShadowOnly      bool                              `json:"shadow_only,omitempty"`
-	CreatedAt       time.Time                         `json:"created_at"`
-	UpdatedAt       time.Time                         `json:"updated_at"`
+	EffectKey       string                           `json:"effect_key"`
+	CanonicalDigest string                           `json:"canonical_digest"`
+	SlotKey         string                           `json:"slot_key"`
+	SwarmID         string                           `json:"swarm_id"`
+	Request         nectere.RepairPendingSlotRequest `json:"request"`
+	Status          RepairIntentStatus               `json:"status"`
+	Outcome         nectere.RepairOutcome            `json:"outcome,omitempty"`
+	Result          *nectere.RepairPendingSlotResult `json:"result,omitempty"`
+	AttemptCount    int                              `json:"attempt_count"`
+	ShadowOnly      bool                             `json:"shadow_only,omitempty"`
+	CreatedAt       time.Time                        `json:"created_at"`
+	UpdatedAt       time.Time                        `json:"updated_at"`
 }
 
 // DecisionRecord explains a single reconciliation decision for an obligation.
 type DecisionRecord struct {
-	SlotKey        string              `json:"slot_key"`
-	Action         string              `json:"action"`
-	State          ObligationState     `json:"state"`
-	ReasonCode     contract.ReasonCode `json:"reason_code,omitempty"`
-	Explanation    string              `json:"explanation"`
-	NeedsAttention bool                `json:"needs_attention"`
-	ModelWake      bool                `json:"model_wake"`
-	EffectKey      string              `json:"effect_key,omitempty"`
+	SlotKey        string                `json:"slot_key"`
+	Action         string                `json:"action"`
+	State          ObligationState       `json:"state"`
+	ReasonCode     contract.ReasonCode   `json:"reason_code,omitempty"`
+	Explanation    string                `json:"explanation"`
+	NeedsAttention bool                  `json:"needs_attention"`
+	ModelWake      bool                  `json:"model_wake"`
+	EffectKey      string                `json:"effect_key,omitempty"`
 	RepairOutcome  nectere.RepairOutcome `json:"repair_outcome,omitempty"`
-	EvaluatedAt    time.Time           `json:"evaluated_at"`
+	EvaluatedAt    time.Time             `json:"evaluated_at"`
 }
 
 // ReviewObligation holds the complete durable state for one logical review slot.
@@ -171,20 +171,20 @@ type ReviewObligation struct {
 	Incidents           []IncidentRecord        `json:"incidents,omitempty"`
 
 	// Persisted bounded probe state & negative outcome retention across restarts:
-	ProbedAssignmentID   string     `json:"probed_assignment_id,omitempty"`
-	ProbeCount           int        `json:"probe_count"`
-	LastProbeAt          *time.Time `json:"last_probe_at,omitempty"`
-	NextProbeAt          *time.Time `json:"next_probe_at,omitempty"`
-	SentProbeIDs         []string   `json:"sent_probe_ids,omitempty"`
-	LastProgressAt       *time.Time `json:"last_progress_at,omitempty"`
-	BlockedReason        string     `json:"blocked_reason,omitempty"`
-	PriorRejectionReason string     `json:"prior_rejection_reason,omitempty"`
-	SafetyHoldReason     string     `json:"safety_hold_reason,omitempty"`
-	PendingEffectKey     string     `json:"pending_effect_key,omitempty"`
-	SupersededCount      int        `json:"superseded_count"`
-	RepairCount          int        `json:"repair_count"`
+	ProbedAssignmentID   string          `json:"probed_assignment_id,omitempty"`
+	ProbeCount           int             `json:"probe_count"`
+	LastProbeAt          *time.Time      `json:"last_probe_at,omitempty"`
+	NextProbeAt          *time.Time      `json:"next_probe_at,omitempty"`
+	SentProbeIDs         []string        `json:"sent_probe_ids,omitempty"`
+	LastProgressAt       *time.Time      `json:"last_progress_at,omitempty"`
+	BlockedReason        string          `json:"blocked_reason,omitempty"`
+	PriorRejectionReason string          `json:"prior_rejection_reason,omitempty"`
+	SafetyHoldReason     string          `json:"safety_hold_reason,omitempty"`
+	PendingEffectKey     string          `json:"pending_effect_key,omitempty"`
+	SupersededCount      int             `json:"superseded_count"`
+	RepairCount          int             `json:"repair_count"`
 	LastDecision         *DecisionRecord `json:"last_decision,omitempty"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
 // OperatorAttentionRow is the bounded single-row-per-condition projection defined in §4.
