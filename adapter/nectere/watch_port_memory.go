@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/WillBeebe/eventum/contract"
@@ -433,14 +434,25 @@ func (m *MemoryWatchPort) EscalateSwarm(ctx context.Context, swarmID string, req
 		return WatchEscalateResult{}, NewWatchPortError(http.StatusNotFound, "swarm_not_found",
 			contract.ErrKindPermanent, contract.ReasonNotFound, fmt.Sprintf("swarm %q not found", swarmID), 0)
 	}
-	if req.ParentSwarmID != "" && sw.ParentSwarmID != "" && req.ParentSwarmID != sw.ParentSwarmID {
-		return WatchEscalateResult{}, NewWatchPortError(http.StatusConflict, "parent_mismatch",
-			contract.ErrKindConflict, contract.ReasonVersionConflict,
-			fmt.Sprintf("parent_swarm_id %q does not match swarm parent %q", req.ParentSwarmID, sw.ParentSwarmID), 0)
+	hasVerifiedParent := func(parentID string) bool {
+		if parentID == "" || parentID == swarmID {
+			return false
+		}
+		for _, e := range m.lineageEdges {
+			if e.ChildSwarmID == swarmID && e.ParentSwarmID == parentID && strings.TrimSpace(e.DelegationGrantHash) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if req.ParentSwarmID != "" && !hasVerifiedParent(req.ParentSwarmID) {
+		return WatchEscalateResult{}, NewWatchPortError(http.StatusForbidden, "lineage_unverified",
+			contract.ErrKindDenied, contract.ReasonPolicyWidening,
+			fmt.Sprintf("forged or unverified parent_swarm_id %q for swarm %q", req.ParentSwarmID, swarmID), 0)
 	}
 
 	targetParent := req.ParentSwarmID
-	if targetParent == "" {
+	if targetParent == "" && hasVerifiedParent(sw.ParentSwarmID) {
 		targetParent = sw.ParentSwarmID
 	}
 	var parentNotified bool

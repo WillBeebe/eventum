@@ -1030,10 +1030,9 @@ func TestSecurity_LineageSpoofingRejected(t *testing.T) {
 		},
 	})
 
-	// Seed stalled dead_letter obligations on every child (triggers treewatch lineage escalation).
-	// NOTE: Follow-up prod hardening for non-treewatch reconcilers (reconciler.go:368,379,477,612)
-	// will also strip unverified sw.ParentSwarmID on obligation-level EscalateSwarm calls; once
-	// applied, add an incapable Accord obligation on swm-spoof-absent here to assert ParentSwarmID=="".
+	// Seed stalled dead_letter obligations on every child (triggers treewatch lineage escalation)
+	// plus an incapable Accord obligation on swm-spoof-absent to prove non-treewatch reconcilers
+	// strip unverified sw.ParentSwarmID and emit ParentSwarmID == "".
 	for _, cid := range []string{"swm-legit-child", "swm-spoof-absent", "swm-spoof-mismatch", "swm-spoof-unsigned", "swm-spoof-self"} {
 		port.UpsertObligation(cid, nectere.WatchObligation{
 			ObligationID:    secObID("lineage:" + cid),
@@ -1041,10 +1040,19 @@ func TestSecurity_LineageSpoofingRejected(t *testing.T) {
 			Generation:      1,
 			Epoch:           1,
 			State:           "dead_letter",
-			SafetyHold:      true,
-			EligibleWorkers: 1,
+			SafetyHold:      false,
+			EligibleWorkers: 0,
 		})
 	}
+	port.UpsertObligation("swm-spoof-absent", nectere.WatchObligation{
+		ObligationID:  secObID("lineage-accord:swm-spoof-absent"),
+		Class:         "accord_gate",
+		Generation:    1,
+		Epoch:         1,
+		State:         "voting_open",
+		Transport:     "remote_comlink",
+		AccordCapable: boolPtr(false),
+	})
 
 	st, err := OpenStore(ctx, dbPath, StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
 	if err != nil {
@@ -1073,10 +1081,14 @@ func TestSecurity_LineageSpoofingRejected(t *testing.T) {
 		}
 	}
 
-	// Strictly ZERO escalations may target swm-unrelated-root or swm-spoof-self.
+	// Strictly ZERO escalations may target swm-unrelated-root or swm-spoof-self,
+	// and swm-spoof-absent's accord escalation MUST strip ParentSwarmID to "".
 	escalates := port.EscalateCalls()
-	var sawLegitParentEsc bool
+	var sawLegitParentEsc, sawSpoofAccordEmptyParent bool
 	for _, esc := range escalates {
+		if !isLowerHex64(esc.Request.EffectKey) {
+			t.Fatalf("outbound escalate EffectKey %q is not lower-hex-64", esc.Request.EffectKey)
+		}
 		if esc.Request.ParentSwarmID == "swm-unrelated-root" || esc.Request.ParentSwarmID == "swm-spoof-self" {
 			t.Fatalf("LINEAGE SPOOFING BYPASS: child %q escalated to unverified parent %q (%+v)",
 				esc.SwarmID, esc.Request.ParentSwarmID, esc)
@@ -1084,9 +1096,22 @@ func TestSecurity_LineageSpoofingRejected(t *testing.T) {
 		if esc.SwarmID == "swm-legit-child" && esc.Request.ParentSwarmID == "swm-real-parent" {
 			sawLegitParentEsc = true
 		}
+		if esc.SwarmID == "swm-spoof-absent" && esc.Request.ReasonCode == "accord_voter_incapable" && esc.Request.ParentSwarmID == "" {
+			sawSpoofAccordEmptyParent = true
+		}
 	}
 	if !sawLegitParentEsc {
 		t.Fatalf("expected verified swm-legit-child to escalate to swm-real-parent, got escalates=%+v", escalates)
+	}
+	if !sawSpoofAccordEmptyParent {
+		t.Fatalf("expected swm-spoof-absent accord escalation with stripped empty ParentSwarmID, got escalates=%+v", escalates)
+	}
+	if _, ferr := port.EscalateSwarm(ctx, "swm-spoof-absent", nectere.WatchEscalateRequest{
+		EffectKey:     normalizeWatchEffectKey("direct-forged-parent"),
+		ReasonCode:    "accord_voter_incapable",
+		ParentSwarmID: "swm-unrelated-root",
+	}); !nectere.IsWatchForbidden(ferr) {
+		t.Fatalf("expected 403 IsWatchForbidden on direct forged ParentSwarmID, got %v", ferr)
 	}
 
 	// Verify decision_log contains zero WatcherTreeWatch advisories for any spoofed child.

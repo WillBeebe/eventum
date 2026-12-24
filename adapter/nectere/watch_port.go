@@ -563,8 +563,36 @@ func containsWatchSecretMarker(val string) (string, bool) {
 	return "", false
 }
 
+var watchDisallowedURLSchemes = []string{
+	"http:",
+	"https:",
+	"file:",
+	"ftp:",
+	"ftps:",
+	"ws:",
+	"wss:",
+	"data:",
+	"javascript:",
+	"mailto:",
+	"ssh:",
+	"gopher:",
+}
+
+func containsWatchURL(val string) bool {
+	if strings.Contains(val, "://") || strings.Contains(val, "//") || strings.ContainsAny(val, "\\?#") {
+		return true
+	}
+	lower := strings.ToLower(val)
+	for _, scheme := range watchDisallowedURLSchemes {
+		if strings.HasPrefix(lower, scheme) {
+			return true
+		}
+	}
+	return false
+}
+
 // validateWatchRedactedToken reuses review_port's token + secret redaction checks
-// and additionally rejects raw multi-word prose (whitespace) and secret markers.
+// and additionally rejects raw multi-word prose (whitespace), URLs/schemes, and secret markers.
 func validateWatchRedactedToken(field, val string, maxBytes int) error {
 	if val == "" {
 		return nil
@@ -575,6 +603,10 @@ func validateWatchRedactedToken(field, val string, maxBytes int) error {
 	if len(val) > maxBytes {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge,
 			fmt.Sprintf("%s exceeds %d bytes", field, maxBytes))
+	}
+	if containsWatchURL(val) {
+		return contract.NewError(contract.ErrKindInvalid, contract.ReasonPolicyWidening,
+			fmt.Sprintf("%s must be a redacted token without URL schemes or separators", field))
 	}
 	if marker, bad := containsWatchSecretMarker(val); bad {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonPolicyWidening,

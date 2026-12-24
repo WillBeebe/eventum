@@ -69,7 +69,7 @@ func TestFariSpecArtifactsPresentAndConsistent(t *testing.T) {
 
 	// Optional external faric check when installed on PATH.
 	if faricPath, err := exec.LookPath("faric"); err == nil {
-		cmd := exec.Command(faricPath, "check", "dispatch_watch.fari")
+		cmd := exec.Command(faricPath, "check", "-experimental-app", "dispatch_watch.fari")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("faric check dispatch_watch.fari failed: %v\n%s", err, string(out))
 		}

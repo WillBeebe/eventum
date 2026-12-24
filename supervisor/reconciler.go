@@ -262,13 +262,15 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 				continue
 			}
 
+			swVerified := sw
+			swVerified.ParentSwarmID = verifiedParentSwarm(sw.SwarmID, sw.ParentSwarmID, swSnap.LineageEdges)
 			switch classifyObligationWatcher(ob) {
 			case WatcherReviewWatch:
-				r.reconcileReviewObligation(ctx, tickNum, sw, obSnap, ob, obsTrack, shadow, paused, now, &res)
+				r.reconcileReviewObligation(ctx, tickNum, swVerified, obSnap, ob, obsTrack, shadow, paused, now, &res)
 			case WatcherAccordWatch:
-				r.reconcileAccordObligation(ctx, tickNum, sw, ob, obsTrack, shadow, paused, now, &res)
+				r.reconcileAccordObligation(ctx, tickNum, swVerified, ob, obsTrack, shadow, paused, now, &res)
 			default:
-				r.reconcileDispatchObligation(ctx, tickNum, sw, obSnap, ob, obsTrack, readyFrontierCount, activeLeasesCount, shadow, paused, now, &res)
+				r.reconcileDispatchObligation(ctx, tickNum, swVerified, obSnap, ob, obsTrack, readyFrontierCount, activeLeasesCount, shadow, paused, now, &res)
 			}
 		}
 
@@ -918,7 +920,7 @@ func (r *Reconciler) reconcileBridgeWatch(
 			}
 
 			_ = r.store.SaveWatcherState(ctx, prefix, WatcherBridgeWatch, ControlSwarmID, out.State, now)
-			rcRes, rcErr := r.cfg.WatchPort.ReconnectBridge(ctx, nectere.WatchReconnectRequest{EffectKey: eff.EffectKey})
+			rcRes, rcErr := r.cfg.WatchPort.ReconnectBridge(ctx, nectere.WatchReconnectRequest{EffectKey: normalizeWatchEffectKey(eff.EffectKey)})
 			r.finishBridgeReconnectAttempt(ctx, tick, eff, br, rcRes, rcErr, outcomeKey, now, res)
 		case treewatch.EffectBridgeEscalate:
 			be := eff.BridgeEscalate
@@ -1163,12 +1165,13 @@ func (r *Reconciler) handleActionEmission(
 		return false, false
 	}
 
+	wireEffectKey := normalizeWatchEffectKey(effectKey)
 	var callErr error
 	switch target {
 	case TargetProbe:
 		gCopy, eCopy := gen, epoch
 		_, callErr = r.cfg.WatchPort.ProbeObligation(ctx, swarmID, nectere.WatchProbeRequest{
-			EffectKey:    effectKey,
+			EffectKey:    wireEffectKey,
 			ObligationID: obligationID,
 			Generation:   &gCopy,
 			Epoch:        &eCopy,
@@ -1179,7 +1182,7 @@ func (r *Reconciler) handleActionEmission(
 			rc = "supervisor_escalated"
 		}
 		_, callErr = r.cfg.WatchPort.EscalateSwarm(ctx, swarmID, nectere.WatchEscalateRequest{
-			EffectKey:     effectKey,
+			EffectKey:     wireEffectKey,
 			ReasonCode:    rc,
 			ParentSwarmID: parentSwarmID,
 		})

@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,11 +111,47 @@ func classifyObligationWatcher(ob nectere.WatchObligation) WatcherKind {
 
 func isTerminalWatchState(state string) bool {
 	switch strings.ToLower(state) {
-	case "completed", "cancelled", "canceled", "resolved", "settled", "terminal", "closed", "failed", "aborted", "expired":
+	case "completed", "cancelled", "canceled", "resolved", "settled", "terminal", "closed", "failed", "aborted", "expired", "dead_letter":
 		return true
 	default:
 		return false
 	}
+}
+
+func verifiedParentSwarm(childID, claimedParent string, edges []nectere.WatchLineageEdge) string {
+	if childID == "" || claimedParent == "" || claimedParent == childID {
+		return ""
+	}
+	if treewatch.ValidateOpaqueID(childID) != nil || treewatch.ValidateOpaqueID(claimedParent) != nil {
+		return ""
+	}
+	for _, e := range edges {
+		if e.ChildSwarmID == childID && e.ParentSwarmID == claimedParent && strings.TrimSpace(e.DelegationGrantHash) != "" {
+			return claimedParent
+		}
+	}
+	return ""
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeWatchEffectKey(key string) string {
+	if isLowerHex64(key) {
+		return key
+	}
+	sum := sha256.Sum256([]byte("eventum_watch_effect:" + key))
+	return hex.EncodeToString(sum[:])
 }
 
 func isUnleasedWatchState(state string) bool {

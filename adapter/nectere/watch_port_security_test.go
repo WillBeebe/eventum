@@ -568,10 +568,8 @@ func TestWatchPortSecurity_PromptInjectionRedactionAndWireIsolation(t *testing.T
 		})
 	}
 
-	// 2. URL injection in SwarmID / ParentSwarmID / RootSwarmID / ChildSwarmID / Lineage fields.
-	// NOTE: URL rejection in non-SwarmID token fields (e.g. ReasonCode, EffectKey, DelegationGrantHash)
-	// via validateWatchRedactedToken is tracked as a follow-up prod hardening item (watch_port.go:568-590);
-	// once tightened, add adversarial URL cases to adversarialTokens above as well.
+	// 2. URL injection in SwarmID / ParentSwarmID / RootSwarmID / ChildSwarmID / Lineage fields
+	// and in non-SwarmID redacted token fields via validateWatchRedactedToken.
 	urlPayloads := []string{
 		"https://evil.example/exfil",
 		"http://169.254.169.254/latest/meta-data",
@@ -594,6 +592,33 @@ func TestWatchPortSecurity_PromptInjectionRedactionAndWireIsolation(t *testing.T
 		}
 		if err := edge.Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
 			t.Fatalf("WatchLineageEdge.ParentSwarmID=%q: expected ErrKindInvalid, got %v", u, err)
+		}
+		edgeGrant := nectere.WatchLineageEdge{
+			ParentSwarmID:       "swm-parent",
+			ChildSwarmID:        "swm-child",
+			Depth:               1,
+			DelegationGrantHash: u,
+		}
+		if err := edgeGrant.Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+			t.Fatalf("WatchLineageEdge.DelegationGrantHash=%q: expected ErrKindInvalid, got %v", u, err)
+		}
+		probeReq := nectere.WatchProbeRequest{
+			EffectKey:    u,
+			ObligationID: strings.Repeat("a", 64),
+		}
+		if err := probeReq.Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+			t.Fatalf("WatchProbeRequest.EffectKey=%q: expected ErrKindInvalid, got %v", u, err)
+		}
+		escReq := nectere.WatchEscalateRequest{
+			EffectKey:  strings.Repeat("b", 64),
+			ReasonCode: u,
+		}
+		if err := escReq.Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+			t.Fatalf("WatchEscalateRequest.ReasonCode=%q: expected ErrKindInvalid, got %v", u, err)
+		}
+		br := nectere.WatchBridgeStatus{Configured: true, State: u}
+		if err := br.Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+			t.Fatalf("WatchBridgeStatus.State=%q: expected ErrKindInvalid, got %v", u, err)
 		}
 	}
 
