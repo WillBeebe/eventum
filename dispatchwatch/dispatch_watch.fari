@@ -1,0 +1,220 @@
+fari 5
+
+export application dispatch_watch
+
+profile
+    name "eventum_dispatch_watch"
+    max_loop_steps 4096
+    max_alloc_bytes 1048576
+    max_call_depth 16
+end
+
+export record ConditionInput
+    completed_or_terminal: Bool
+    tag_mismatch: Bool
+    eligible_workers: Int64
+    dispatcher_paused: Bool
+    ready_frontier_count: Int64
+    active_leases: Int64
+    remote_comlink_lease: Bool
+    has_reconnected: Bool
+    heartbeat_after_reconnect: Bool
+end
+
+export record StepDecision
+    action: Utf8<0, 32>
+    next_phase: Utf8<0, 32>
+    reason: Utf8<0, 32>
+    next_probe_count: Int64
+    next_attempt_count: Int64
+    backoff_secs: Int64
+    fenced: Bool
+end
+
+export decision is_valid_phase(p: Utf8<0, 32>) -> Bool
+    str_eq(p, "healthy") || str_eq(p, "observing") || str_eq(p, "probing") || str_eq(p, "escalated") || str_eq(p, "dead_letter")
+end
+
+export decision is_valid_action(a: Utf8<0, 32>) -> Bool
+    str_eq(a, "noop") || str_eq(a, "probe_dispatch") || str_eq(a, "escalate_attention") || str_eq(a, "dead_letter_latch")
+end
+
+export decision is_valid_reason(r: Utf8<0, 32>) -> Bool
+    str_eq(r, "") || str_eq(r, "dispatch_unmatchable") || str_eq(r, "dispatch_paused") || str_eq(r, "remote_lease_orphaned")
+end
+
+export decision can_transition_phase(from_p: Utf8<0, 32>, to_p: Utf8<0, 32>) -> Bool
+    if !is_valid_phase(from_p) || !is_valid_phase(to_p) then
+        false
+    else
+        if str_eq(from_p, "dead_letter") then
+            str_eq(to_p, "dead_letter")
+        else
+            if str_eq(from_p, "healthy") then
+                true
+            else
+                if str_eq(from_p, "observing") then
+                    true
+                else
+                    if str_eq(from_p, "probing") then
+                        str_eq(to_p, "probing") || str_eq(to_p, "healthy") || str_eq(to_p, "escalated") || str_eq(to_p, "dead_letter")
+                    else
+                        # escalated
+                        str_eq(to_p, "escalated") || str_eq(to_p, "healthy") || str_eq(to_p, "dead_letter")
+                    end
+                end
+            end
+        end
+    end
+end
+
+export decision is_stale_cas(in_gen: UInt64, in_epoch: UInt64, cur_gen: UInt64, cur_epoch: UInt64) -> Bool
+    in_gen < cur_gen || (in_gen == cur_gen && in_epoch < cur_epoch)
+end
+
+export decision is_newer_cas(in_gen: UInt64, in_epoch: UInt64, cur_gen: UInt64, cur_epoch: UInt64) -> Bool
+    in_gen > cur_gen || (in_gen == cur_gen && in_epoch > cur_epoch)
+end
+
+export decision classify_condition(inp: ConditionInput) -> Utf8<0, 32>
+    if inp.completed_or_terminal then
+        ""
+    else
+        if inp.remote_comlink_lease && inp.has_reconnected && !inp.heartbeat_after_reconnect then
+            "remote_lease_orphaned"
+        else
+            if inp.dispatcher_paused && inp.ready_frontier_count > 0 && inp.active_leases == 0 then
+                "dispatch_paused"
+            else
+                if inp.active_leases == 0 && (inp.tag_mismatch || inp.eligible_workers <= 0) then
+                    "dispatch_unmatchable"
+                else
+                    ""
+                end
+            end
+        end
+    end
+end
+
+export decision threshold_satisfied(reason: Utf8<0, 32>, elapsed_secs: Int64) -> Bool
+    if str_eq(reason, "dispatch_unmatchable") then
+        elapsed_secs > 60
+    else
+        if str_eq(reason, "dispatch_paused") then
+            elapsed_secs >= 0
+        else
+            if str_eq(reason, "remote_lease_orphaned") then
+                elapsed_secs >= 30
+            else
+                false
+            end
+        end
+    end
+end
+
+export decision backoff_seconds(base_secs: Int64, attempt: Int64) -> Int64
+    if attempt <= 1 then
+        base_secs
+    else
+        if attempt == 2 then
+            base_secs * 2
+        else
+            base_secs * 4
+        end
+    end
+end
+
+export decision reduce_step(
+    cur_phase: Utf8<0, 32>,
+    probe_count: Int64,
+    attempt_count: Int64,
+    escalated: Bool,
+    reason: Utf8<0, 32>,
+    elapsed_secs: Int64,
+    backoff_ready: Bool,
+    base_backoff_secs: Int64
+) -> StepDecision
+    if str_eq(cur_phase, "dead_letter") then
+        StepDecision {
+            action: "noop",
+            next_phase: "dead_letter",
+            reason: reason,
+            next_probe_count: probe_count,
+            next_attempt_count: attempt_count,
+            backoff_secs: 0,
+            fenced: false
+        }
+    else
+        if str_eq(reason, "") then
+            StepDecision {
+                action: "noop",
+                next_phase: "healthy",
+                reason: "",
+                next_probe_count: probe_count,
+                next_attempt_count: attempt_count,
+                backoff_secs: 0,
+                fenced: false
+            }
+        else
+            if !threshold_satisfied(reason, elapsed_secs) then
+                StepDecision {
+                    action: "noop",
+                    next_phase: "observing",
+                    reason: reason,
+                    next_probe_count: probe_count,
+                    next_attempt_count: attempt_count,
+                    backoff_secs: 0,
+                    fenced: false
+                }
+            else
+                if !backoff_ready then
+                    StepDecision {
+                        action: "noop",
+                        next_phase: cur_phase,
+                        reason: reason,
+                        next_probe_count: probe_count,
+                        next_attempt_count: attempt_count,
+                        backoff_secs: 0,
+                        fenced: false
+                    }
+                else
+                    if probe_count < 2 && attempt_count < 3 then
+                        let next_attempt: Int64 = attempt_count + 1
+                        StepDecision {
+                            action: "probe_dispatch",
+                            next_phase: "probing",
+                            reason: reason,
+                            next_probe_count: probe_count + 1,
+                            next_attempt_count: next_attempt,
+                            backoff_secs: backoff_seconds(base_backoff_secs, next_attempt),
+                            fenced: false
+                        }
+                    else
+                        if !escalated && attempt_count < 3 then
+                            let next_attempt: Int64 = attempt_count + 1
+                            StepDecision {
+                                action: "escalate_attention",
+                                next_phase: "escalated",
+                                reason: reason,
+                                next_probe_count: probe_count,
+                                next_attempt_count: next_attempt,
+                                backoff_secs: backoff_seconds(base_backoff_secs, next_attempt),
+                                fenced: false
+                            }
+                        else
+                            StepDecision {
+                                action: "dead_letter_latch",
+                                next_phase: "dead_letter",
+                                reason: reason,
+                                next_probe_count: probe_count,
+                                next_attempt_count: attempt_count,
+                                backoff_secs: 0,
+                                fenced: false
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
