@@ -1,0 +1,29 @@
+[Unit]
+Description=Eventum Supervisor Daemon (observation-first shadow mode)
+After=default.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.local/state/eventumd %t/eventumd
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+# Configure the local loopback Nectere WatchPort endpoint and 0600 supervisor token file.
+# Never point EVENTUMD_TOKEN_FILE at dag-runner admin runtime.json.
+Environment=EVENTUMD_WATCH_URL=http://127.0.0.1:8080
+Environment=EVENTUMD_TOKEN_FILE=%h/.config/eventumd/supervisor_token
+Environment=EVENTUMD_DB=%h/.local/state/eventumd/supervisor.db
+Environment=EVENTUMD_SOCKET=%t/eventumd/control.sock
+Environment=EVENTUMD_INTERVAL=5s
+
+# Default to --shadow mode (zero WatchPort mutations). Replace --shadow with --active only after qualification.
+ExecStart=%h/.local/bin/eventumd --shadow
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=default.target

@@ -87,6 +87,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, hooks *se
 		err = cmdRestore(ctx, rest, stdout)
 	case "export-handles":
 		err = cmdExportHandles(ctx, rest, stdout)
+	case "supervisor":
+		err = cmdSupervisor(ctx, rest, stdout)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -104,7 +106,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, hooks *se
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "usage: eventum <validate|simulate|plan|serve|publish|pause|resume|status|metrics|explain|cancel|dead list|redrive|resolve|backfill|replay|backup|restore|export-handles> [flags]")
+	_, _ = fmt.Fprintln(w, "usage: eventum <validate|simulate|plan|serve|publish|pause|resume|status|metrics|explain|cancel|dead list|redrive|resolve|backfill|replay|backup|restore|export-handles|supervisor> [flags]")
 }
 
 func cmdValidate(args []string, stdout io.Writer) error {
