@@ -1,6 +1,6 @@
 # Eventum: Agent Brief
 
-> Durable graph-of-graphs orchestration and evidence-maintained knowledge for Catena (`github.com/WillBeebe/eventum`, newest tag `v0.1.1`; Nectere 2.0.0 and Catena 1.0.1 use `v0.1.0`).
+> Durable graph-of-graphs orchestration and evidence-maintained knowledge for Catena (`github.com/WillBeebe/eventum`, newest tag `v0.3.0`, which Nectere 2.5.2 uses; Catena 1.0.1 uses `v0.1.0`).
 
 ## Core Semantics
 
@@ -11,13 +11,13 @@ Eventum separates two distinct operator intents in an explicit, operator-owned `
 
 ## The Thinking Loop & 15-Second Review Watch
 
-- In Nectere 2.0.0, the thinking loop (`TurnLoop`, `internal/turnloop/*`) runs after every model turn (and five other triggers) without calling a model, committing its decision row, sorted `action_outbox` rows, and swarm cursor in one SQLite WAL transaction (`CommitDecisionAndOutbox`) before calling any actuator.
+- In Nectere 2, the thinking loop (`TurnLoop`, `internal/turnloop/*`) runs after every model turn (and five other triggers) without calling a model, committing its decision row, sorted `action_outbox` rows, and swarm cursor in one SQLite WAL transaction (`CommitDecisionAndOutbox`) before calling any actuator.
 - Eventum (`reviewwatch` + `adapter/nectere/review_port.go`) runs **beside** the thinking loop inside `dag-runner` (`cmd/dag-runner/eventum_reconciler.go`), not inside it: a 15-second sweep over `<data>/eventum/reviewwatch.db`, reading pages of 128 events up to 4,096 retained events, falling back to `SnapshotReviews` on cursor gaps, and persisting conditional repair intents before `LookupRepair`.
-- `reviewwatch` never blocks review submission or settlement; disable it with `NECTERE_DISABLE_EVENTUM_RECONCILER=1`. `v0.1.1` skips the write when a sweep finds nothing, retires obligations from older generations, and adds `PruneDecisionLogs`.
+- `reviewwatch` never blocks review submission or settlement; disable it with `NECTERE_DISABLE_EVENTUM_RECONCILER=1`. Since `v0.1.1` it skips the write when a sweep finds nothing, retires obligations from older generations, and has `PruneDecisionLogs`.
 
 ## Hard Architectural Boundaries
 
-- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, 4 direct dependencies (`modernc.org/sqlite v1.64.0`, `vestigium`, `nexum/v3 v3.7.0`, `golang.org/x/sys`). Zero external broker, hosted service, model key, or GPU required.
+- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, 5 direct dependencies (`modernc.org/sqlite v1.64.0`, `vestigium v0.1.0`, `nexum/v3 v3.10.0`, `mater v0.3.0`, `golang.org/x/sys v0.49.0`). Zero external broker, hosted service, model key, or GPU required.
 - **Events carry data, never executable instructions:** Pipelines, verification rules, quotas, and budgets live strictly in the operator-owned registry.
 - **Process completion is never evidence of acceptance:** Targets requiring `verify: "accepted"` fail closed unless an explicit `ProofVerifier` verifies the signed handoff.
 - **Conformance scope:** Local v1 conformance gates `C01`–`C15` pass 15 of 15 (including real OS `SIGKILL` crash tests across all 11 `FaultPoint` boundaries plus cross-process `flock`). Gate `C16` (M4 two-peer Comlink federation, `adapter/comlink`) is an opt-in preview disabled by default (`Config.Enabled == false` fails closed with `unsupported` / `capability_missing`).
@@ -49,6 +49,6 @@ CGO_ENABLED=0 go test -count=1 ./...
 ## Documentation & Links
 
 - Homepage: `https://eventum.fyi/` · Engineering: `https://eventum.fyi/engineering.html`
-- Repository: `https://github.com/WillBeebe/eventum` · Newest tag: `https://github.com/WillBeebe/eventum/tree/v0.1.1`
+- Repository: `https://github.com/WillBeebe/eventum` · Newest tag: `https://github.com/WillBeebe/eventum/tree/v0.3.0`
 - Thinking loop: `https://eventum.fyi/#loop` · `https://nectere.fyi/#loop`
 - Qualification & Capability Gaps: `docs/qualification.md`, `docs/compatibility.md`, `docs/federation.md`
