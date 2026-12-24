@@ -158,27 +158,26 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 	if err != nil {
 		msg := err.Error()
 		res.Errors = append(res.Errors, msg)
-		_, _ = r.logDecision(ctx, DecisionLogEntry{
-			RecordedAt:  now.Format(sqliteTimeFormat),
-			Tick:        tickNum,
-			SwarmID:     ControlSwarmID,
-			Watcher:     WatcherSupervisor,
-			Action:      classifyWatchErrorAction(err, "list_swarms_failed"),
-			ReasonCode:  string(contract.ReasonOf(err)),
-			Shadow:      shadow,
-			Dispatched:  false,
-			PayloadJSON: mustPayloadJSON(map[string]any{"http_status": watchHTTPStatus(err), "error": watchErrorCode(err)}),
-		})
-		res.DecisionsLogged++
+		act := classifyWatchErrorAction(err, "list_swarms_failed")
+		rc := string(contract.ReasonOf(err))
+		status := watchHTTPStatus(err)
+		errCode := watchErrorCode(err)
+		r.logPollFailureIfChanged(ctx, tickNum, "list_swarms", act, rc, status, errCode, shadow, now, &res)
 		_ = r.store.RecordTickMetadata(ctx, tickNum, now, msg)
 		return res, err
 	}
+	r.clearPollFailureState(ctx, "list_swarms", now)
 
 	swarms := slices.Clone(swSnap.Swarms)
 	slices.SortFunc(swarms, func(a, b nectere.WatchSwarmSummary) int {
 		return strings.Compare(a.SwarmID, b.SwarmID)
 	})
 	res.SwarmsObserved = len(swarms)
+	activeIDs := make(map[string]bool, len(swarms))
+	for _, sw := range swarms {
+		activeIDs[sw.SwarmID] = true
+	}
+	_ = r.store.MarkAbsentSwarms(ctx, activeIDs)
 
 	var childObs []treewatch.ChildObservation
 	var aggBridgeConfigured bool
@@ -359,16 +358,20 @@ func (r *Reconciler) reconcileReviewObligation(
 		if effKey == "" {
 			effKey = fmt.Sprintf("rw_repair_%s_%s_%d_%d", sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch)
 		}
+		effReason := string(rwDec.ReasonCode)
+		if effReason == string(contract.ReasonCapabilityMissing) && ob.ReasonCode != "" {
+			effReason = ob.ReasonCode
+		}
 		var rl bool
 		if ob.ProbeEligible || ob.Orphaned || ob.ConfirmedLoss {
 			_, rl = r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
-				"probe_review_repair", string(rwDec.ReasonCode), effKey, TargetProbe, sw.ParentSwarmID,
-				map[string]any{"state": string(rwDec.State), "confirmed_loss": ob.ConfirmedLoss},
+				"probe_review_repair", effReason, effKey, TargetProbe, sw.ParentSwarmID,
+				map[string]any{"state": string(rwDec.State), "confirmed_loss": ob.ConfirmedLoss, "reviewwatch_reason": string(rwDec.ReasonCode)},
 				shadow, paused, now, res)
 		} else {
 			_, rl = r.handleActionEmission(ctx, tick, sw.SwarmID, ob.ObligationID, ob.Generation, ob.Epoch, WatcherReviewWatch,
-				"escalate_review", string(rwDec.ReasonCode), effKey, TargetEscalate, sw.ParentSwarmID,
-				map[string]any{"state": string(rwDec.State)},
+				"escalate_review", effReason, effKey, TargetEscalate, sw.ParentSwarmID,
+				map[string]any{"state": string(rwDec.State), "reviewwatch_reason": string(rwDec.ReasonCode)},
 				shadow, paused, now, res)
 		}
 		if paused || (!shadow && rl) {
@@ -1077,6 +1080,10 @@ func (r *Reconciler) handleActionEmission(
 		if paused {
 			act = "paused_suppressed:" + action
 		}
+		if r.isDuplicateSuppressedEmission(ctx, swarmID, obligationID, watcher, act, reasonCode, effectKey, gen, epoch, shadow) {
+			res.EffectsDeduplicated++
+			return false, false
+		}
 		if _, err := r.logDecision(ctx, DecisionLogEntry{
 			RecordedAt:   now.Format(sqliteTimeFormat),
 			Tick:         tick,
@@ -1093,6 +1100,7 @@ func (r *Reconciler) handleActionEmission(
 			PayloadJSON:  mustPayloadJSON(meta),
 		}); err == nil {
 			res.DecisionsLogged++
+			r.recordSuppressedEmission(ctx, swarmID, obligationID, watcher, act, reasonCode, effectKey, gen, epoch, shadow, now)
 		}
 		return false, false
 	}

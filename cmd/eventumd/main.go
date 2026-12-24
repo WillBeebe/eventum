@@ -33,12 +33,13 @@ type daemonHooks struct {
 }
 
 type daemonConfig struct {
-	dbPath     string
-	watchURL   string
-	tokenFile  string
-	socketPath string
-	interval   time.Duration
-	shadowMode bool
+	dbPath       string
+	watchURL     string
+	watchURLFile string
+	tokenFile    string
+	socketPath   string
+	interval     time.Duration
+	shadowMode   bool
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, hooks *daemonHooks) int {
@@ -64,6 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, hooks *da
 	} else {
 		httpPort, perr := nectere.NewHTTPWatchPort(nectere.HTTPWatchPortConfig{
 			BaseURL:   cfg.watchURL,
+			URLFile:   cfg.watchURLFile,
 			TokenFile: cfg.tokenFile,
 		})
 		if perr != nil {
@@ -170,6 +172,7 @@ func parseFlags(args []string) (daemonConfig, error) {
 		dbErr = nil
 	}
 	defaultWatchURL := strings.TrimSpace(os.Getenv("EVENTUMD_WATCH_URL"))
+	defaultWatchURLFile := strings.TrimSpace(os.Getenv("EVENTUMD_WATCH_URL_FILE"))
 	defaultTokenFile := strings.TrimSpace(os.Getenv("EVENTUMD_TOKEN_FILE"))
 	defaultSocket := supervisor.DefaultSocketPath()
 	if envSock := strings.TrimSpace(os.Getenv("EVENTUMD_SOCKET")); envSock != "" {
@@ -190,6 +193,7 @@ func parseFlags(args []string) (daemonConfig, error) {
 
 	dbPath := fs.String("db", defaultDB, "supervisor SQLite WAL database path")
 	watchURL := fs.String("watch-url", defaultWatchURL, "loopback-only Nectere WatchPort base URL")
+	watchURLFile := fs.String("watch-url-file", defaultWatchURLFile, "path to 0600 token-free supervisor.url file (never runtime.json)")
 	tokenFile := fs.String("token-file", defaultTokenFile, "path to 0600 supervisor_token file (never runtime.json)")
 	socketPath := fs.String("socket", defaultSocket, "owner-only Unix domain control socket path")
 	interval := fs.Duration("interval", defaultInterval, "reconciliation tick interval")
@@ -228,11 +232,12 @@ func parseFlags(args []string) (daemonConfig, error) {
 	}
 
 	return daemonConfig{
-		dbPath:     strings.TrimSpace(*dbPath),
-		watchURL:   strings.TrimSpace(*watchURL),
-		tokenFile:  strings.TrimSpace(*tokenFile),
-		socketPath: strings.TrimSpace(*socketPath),
-		interval:   *interval,
-		shadowMode: shadowMode,
+		dbPath:       strings.TrimSpace(*dbPath),
+		watchURL:     strings.TrimSpace(*watchURL),
+		watchURLFile: strings.TrimSpace(*watchURLFile),
+		tokenFile:    strings.TrimSpace(*tokenFile),
+		socketPath:   strings.TrimSpace(*socketPath),
+		interval:     *interval,
+		shadowMode:   shadowMode,
 	}, nil
 }

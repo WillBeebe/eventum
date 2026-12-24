@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	sqliteTimeFormat         = "2006-01-02T15:04:05.000000000Z"
-	supervisorApplicationID  = 0x45565453 // "EVTS"
-	supervisorSchemaVersion  = 1
-	defaultRecentLimit       = 25
-	defaultExplainLogLimit   = 50
+	sqliteTimeFormat        = "2006-01-02T15:04:05.000000000Z"
+	supervisorApplicationID = 0x45565453 // "EVTS"
+	supervisorSchemaVersion = 1
+	defaultRecentLimit      = 25
+	defaultExplainLogLimit  = 50
 )
 
 // StoreOptions configures Store opening.
@@ -1044,6 +1044,42 @@ func (s *Store) SaveSwarmSnapshot(ctx context.Context, snap SwarmSummary) error 
 			   obligation_count = excluded.obligation_count, last_seen_at = excluded.last_seen_at`,
 			snap.SwarmID, snap.Status, pausedInt, snap.Depth, snap.ParentSwarmID, snap.BridgeState, snap.ObligationCount, snap.LastSeenAt)
 		return err
+	})
+}
+
+// MarkAbsentSwarms transitions persisted non-terminal swarm_snapshots rows that are
+// no longer returned by ListSwarms to status "absent" so closed swarms do not linger
+// as "active" in operator status reports.
+func (s *Store) MarkAbsentSwarms(ctx context.Context, activeIDs map[string]bool) error {
+	return s.withWriteTx(ctx, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx, `SELECT swarm_id, status FROM swarm_snapshots`)
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for rows.Next() {
+			var id, status string
+			if err := rows.Scan(&id, &status); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if !activeIDs[id] && !isTerminalWatchState(status) {
+				stale = append(stale, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, id := range stale {
+			if _, err := conn.ExecContext(ctx, `UPDATE swarm_snapshots SET status = 'absent', obligation_count = 0 WHERE swarm_id = ?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

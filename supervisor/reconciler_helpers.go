@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -111,7 +112,7 @@ func classifyObligationWatcher(ob nectere.WatchObligation) WatcherKind {
 
 func isTerminalWatchState(state string) bool {
 	switch strings.ToLower(state) {
-	case "completed", "cancelled", "canceled", "resolved", "settled", "terminal", "closed", "failed", "aborted", "expired", "dead_letter":
+	case "completed", "cancelled", "canceled", "resolved", "settled", "terminal", "closed", "failed", "aborted", "expired", "dead_letter", "absent":
 		return true
 	default:
 		return false
@@ -324,4 +325,78 @@ func boolToInt(ok bool) int {
 		return 1
 	}
 	return 0
+}
+
+type suppressedEmissionState struct {
+	Action     string `json:"action"`
+	ReasonCode string `json:"reason_code"`
+	EffectKey  string `json:"effect_key"`
+	Generation uint64 `json:"generation"`
+	Epoch      uint64 `json:"epoch"`
+}
+
+func suppressedEmissionKey(swarmID, obligationID string, watcher WatcherKind, shadow bool) string {
+	prefix := "paused:lastact|"
+	if shadow {
+		prefix = "shadow:lastact|"
+	}
+	return prefix + string(watcher) + "|" + swarmID + "|" + obligationID
+}
+
+func (r *Reconciler) isDuplicateSuppressedEmission(ctx context.Context, swarmID, obligationID string, watcher WatcherKind, act, reasonCode, effectKey string, gen, epoch uint64, shadow bool) bool {
+	if effectKey == "" {
+		return false
+	}
+	var prev suppressedEmissionState
+	found, err := r.store.LoadWatcherState(ctx, suppressedEmissionKey(swarmID, obligationID, watcher, shadow), &prev)
+	return err == nil && found && prev == suppressedEmissionState{
+		Action: act, ReasonCode: reasonCode, EffectKey: effectKey, Generation: gen, Epoch: epoch,
+	}
+}
+
+func (r *Reconciler) recordSuppressedEmission(ctx context.Context, swarmID, obligationID string, watcher WatcherKind, act, reasonCode, effectKey string, gen, epoch uint64, shadow bool, now time.Time) {
+	if effectKey == "" {
+		return
+	}
+	_ = r.store.SaveWatcherState(ctx, suppressedEmissionKey(swarmID, obligationID, watcher, shadow), watcher, swarmID, suppressedEmissionState{
+		Action: act, ReasonCode: reasonCode, EffectKey: effectKey, Generation: gen, Epoch: epoch,
+	}, now)
+}
+
+type pollFailureState struct {
+	Action     string `json:"action"`
+	ReasonCode string `json:"reason_code"`
+	HTTPStatus int    `json:"http_status"`
+	ErrorCode  string `json:"error_code"`
+}
+
+func (r *Reconciler) logPollFailureIfChanged(ctx context.Context, tick uint64, scope, act, rc string, status int, errCode string, shadow bool, now time.Time, res *TickResult) {
+	key := "pollfail|" + scope
+	cur := pollFailureState{Action: act, ReasonCode: rc, HTTPStatus: status, ErrorCode: errCode}
+	var prev pollFailureState
+	if found, err := r.store.LoadWatcherState(ctx, key, &prev); err == nil && found && prev == cur {
+		return
+	}
+	if _, err := r.logDecision(ctx, DecisionLogEntry{
+		RecordedAt:  now.Format(sqliteTimeFormat),
+		Tick:        tick,
+		SwarmID:     ControlSwarmID,
+		Watcher:     WatcherSupervisor,
+		Action:      act,
+		ReasonCode:  rc,
+		Shadow:      shadow,
+		Dispatched:  false,
+		PayloadJSON: mustPayloadJSON(map[string]any{"http_status": status, "error": errCode}),
+	}); err == nil {
+		res.DecisionsLogged++
+		_ = r.store.SaveWatcherState(ctx, key, WatcherSupervisor, ControlSwarmID, cur, now)
+	}
+}
+
+func (r *Reconciler) clearPollFailureState(ctx context.Context, scope string, now time.Time) {
+	key := "pollfail|" + scope
+	var prev pollFailureState
+	if found, err := r.store.LoadWatcherState(ctx, key, &prev); err == nil && found && prev.Action != "" {
+		_ = r.store.SaveWatcherState(ctx, key, WatcherSupervisor, ControlSwarmID, pollFailureState{}, now)
+	}
 }

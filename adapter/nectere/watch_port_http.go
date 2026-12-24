@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ const (
 // HTTPWatchPortConfig configures the loopback-only authenticated WatchPort v2.1 HTTP client.
 type HTTPWatchPortConfig struct {
 	BaseURL          string
+	URLFile          string // optional path to 0600 token-free supervisor.url file (never admin runtime.json)
 	TokenFile        string // path to 0600 supervisor bearer token file (never admin runtime.json)
 	BearerToken      string // optional direct token when TokenFile is empty (for tests)
 	HTTPClient       *http.Client
@@ -40,6 +42,9 @@ type HTTPWatchPortConfig struct {
 // HTTPWatchPort implements WatchPort over a loopback-only authenticated HTTP endpoint.
 type HTTPWatchPort struct {
 	baseURL          *url.URL
+	urlFile          string
+	urlModTime       time.Time
+	urlSize          int64
 	tokenFile        string
 	tokenMu          sync.RWMutex
 	bearerToken      string
@@ -63,25 +68,27 @@ type watchErrorEnvelope struct {
 // admin runtime.json paths, or overly permissive token file modes.
 func NewHTTPWatchPort(cfg HTTPWatchPortConfig) (*HTTPWatchPort, error) {
 	rawURL := strings.TrimSpace(cfg.BaseURL)
-	if rawURL == "" {
-		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "watch port base_url is required")
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "watch port base_url must be a valid absolute URL")
-	}
-	if u.User != nil {
-		return nil, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "watch port base_url must not contain embedded userinfo credentials")
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-	default:
+	urlFile := strings.TrimSpace(cfg.URLFile)
+	if rawURL != "" && urlFile != "" {
 		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
-			fmt.Sprintf("unsupported watch port URL scheme %q", u.Scheme))
+			"watch port accepts either base_url or url_file, not both")
 	}
-	if !isLoopbackHost(u.Hostname()) {
-		return nil, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
-			fmt.Sprintf("watch port requires loopback host, refusing %q", u.Hostname()))
+	var (
+		u          *url.URL
+		urlModTime time.Time
+		urlSize    int64
+		err        error
+	)
+	if urlFile != "" {
+		u, urlModTime, urlSize, err = readWatchURLFile(urlFile)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		u, err = parseWatchBaseURL(rawURL)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	tokenFile := strings.TrimSpace(cfg.TokenFile)
@@ -129,12 +136,11 @@ func NewHTTPWatchPort(cfg HTTPWatchPortConfig) (*HTTPWatchPort, error) {
 		return contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "redirects forbidden on authenticated watch port")
 	}
 
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawQuery = ""
-	u.Fragment = ""
-
 	return &HTTPWatchPort{
 		baseURL:          u,
+		urlFile:          urlFile,
+		urlModTime:       urlModTime,
+		urlSize:          urlSize,
 		tokenFile:        tokenFile,
 		bearerToken:      token,
 		httpClient:       &clonedClient,
@@ -143,7 +149,7 @@ func NewHTTPWatchPort(cfg HTTPWatchPortConfig) (*HTTPWatchPort, error) {
 }
 
 // ReloadToken re-reads and validates the configured 0600 supervisor token file
-// and atomically rotates the in-memory bearer token on success.
+// (and optional url_file) and atomically rotates the in-memory values on success.
 func (c *HTTPWatchPort) ReloadToken() error {
 	if c == nil || c.tokenFile == "" {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
@@ -153,10 +159,49 @@ func (c *HTTPWatchPort) ReloadToken() error {
 	if err != nil {
 		return err
 	}
+	var (
+		loadedURL *url.URL
+		modTime   time.Time
+		size      int64
+	)
+	if c.urlFile != "" {
+		loadedURL, modTime, size, err = readWatchURLFile(c.urlFile)
+		if err != nil {
+			return err
+		}
+	}
 	c.tokenMu.Lock()
 	c.bearerToken = loaded
+	if loadedURL != nil {
+		c.baseURL = loadedURL
+		c.urlModTime = modTime
+		c.urlSize = size
+	}
 	c.tokenMu.Unlock()
 	return nil
+}
+
+func (c *HTTPWatchPort) currentBaseURL() url.URL {
+	if c.urlFile != "" {
+		if info, err := os.Lstat(filepath.Clean(c.urlFile)); err == nil && info.Mode().IsRegular() {
+			c.tokenMu.RLock()
+			changed := !info.ModTime().Equal(c.urlModTime) || info.Size() != c.urlSize
+			c.tokenMu.RUnlock()
+			if changed {
+				if u, mt, sz, rerr := readWatchURLFile(c.urlFile); rerr == nil {
+					c.tokenMu.Lock()
+					c.baseURL = u
+					c.urlModTime = mt
+					c.urlSize = sz
+					c.tokenMu.Unlock()
+				}
+			}
+		}
+	}
+	c.tokenMu.RLock()
+	u := *c.baseURL
+	c.tokenMu.RUnlock()
+	return u
 }
 
 func (c *HTTPWatchPort) currentToken() string {
@@ -164,6 +209,94 @@ func (c *HTTPWatchPort) currentToken() string {
 	tok := c.bearerToken
 	c.tokenMu.RUnlock()
 	return tok
+}
+
+func parseWatchBaseURL(raw string) (*url.URL, error) {
+	rawURL := strings.TrimSpace(raw)
+	if rawURL == "" {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "watch port base_url is required")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "watch port base_url must be a valid absolute URL")
+	}
+	if u.User != nil {
+		return nil, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "watch port base_url must not contain embedded userinfo credentials")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
+			fmt.Sprintf("unsupported watch port URL scheme %q", u.Scheme))
+	}
+	if !isLoopbackHost(u.Hostname()) {
+		return nil, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			fmt.Sprintf("watch port requires loopback host, refusing %q", u.Hostname()))
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u, nil
+}
+
+func readWatchURLFile(path string) (*url.URL, time.Time, int64, error) {
+	if path == "" || !utf8.ValidString(path) || containsControlOrTraversal(path) {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "invalid watch port url_file path")
+	}
+	cleaned := filepath.Clean(path)
+	if strings.EqualFold(filepath.Base(cleaned), "runtime.json") {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"watch port refuses admin runtime.json; configure a dedicated token-free 0600 supervisor.url file")
+	}
+	linfo, err := os.Lstat(cleaned)
+	if err != nil {
+		return nil, time.Time{}, 0, contract.WrapError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"stat watch port url file", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"watch port url file must not be a symlink")
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"watch port url file must be a regular file")
+	}
+	f, err := os.Open(cleaned)
+	if err != nil {
+		return nil, time.Time{}, 0, contract.WrapError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"open watch port url file", err)
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, 0, contract.WrapError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"fstat watch port url file", err)
+	}
+	if !os.SameFile(linfo, finfo) || !finfo.Mode().IsRegular() {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"watch port url file changed or is not a regular file")
+	}
+	if runtime.GOOS != "windows" {
+		perm := finfo.Mode().Perm()
+		if perm != 0o600 && perm != 0o400 {
+			return nil, time.Time{}, 0, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+				fmt.Sprintf("watch port url file must have 0600 (or 0400) permissions, got %04o", perm))
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 513))
+	if err != nil {
+		return nil, time.Time{}, 0, contract.WrapError(contract.ErrKindDenied, contract.ReasonUnauthorized,
+			"read watch port url file", err)
+	}
+	if len(raw) > 512 {
+		return nil, time.Time{}, 0, contract.NewError(contract.ErrKindInvalid, contract.ReasonEnvelopeTooLarge,
+			"watch port url file exceeds maximum size")
+	}
+	u, err := parseWatchBaseURL(string(raw))
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	return u, finfo.ModTime(), finfo.Size(), nil
 }
 
 func readWatchTokenFile(path string) (string, error) {
@@ -410,10 +543,11 @@ func (c *HTTPWatchPort) ReconnectBridge(ctx context.Context, req WatchReconnectR
 }
 
 func (c *HTTPWatchPort) doJSON(ctx context.Context, method, pathPart, escapedPathPart string, body []byte) (int, http.Header, []byte, error) {
-	targetURL := *c.baseURL
-	targetURL.Path = c.baseURL.Path + pathPart
+	base := c.currentBaseURL()
+	targetURL := base
+	targetURL.Path = base.Path + pathPart
 	if escapedPathPart != "" && escapedPathPart != pathPart {
-		targetURL.RawPath = c.baseURL.EscapedPath() + escapedPathPart
+		targetURL.RawPath = base.EscapedPath() + escapedPathPart
 	}
 	var bodyReader io.Reader
 	if body != nil {
@@ -435,10 +569,11 @@ func (c *HTTPWatchPort) doJSON(ctx context.Context, method, pathPart, escapedPat
 		if errors.As(err, &ce) {
 			return 0, nil, nil, ce
 		}
-		if ctx.Err() != nil {
-			return 0, nil, nil, contract.WrapError(contract.ErrKindUnknown, contract.ReasonDeadlineExceeded, "watch port HTTP request interrupted", err)
+		var ne net.Error
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+			return 0, nil, nil, contract.WrapError(contract.ErrKindUnknown, contract.ReasonDeadlineExceeded, "watch port HTTP request timed out or interrupted", err)
 		}
-		return 0, nil, nil, contract.WrapError(contract.ErrKindUnknown, contract.ReasonDispatchUnknown, "watch port HTTP transport failure", err)
+		return 0, nil, nil, contract.WrapError(contract.ErrKindTransient, contract.ReasonDispatchUnknown, "watch port HTTP transport failure", err)
 	}
 	defer resp.Body.Close()
 
