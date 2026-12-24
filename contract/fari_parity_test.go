@@ -122,4 +122,3 @@ func BenchmarkContractEventHotPath(b *testing.B) {
 		}
 	}
 }
-

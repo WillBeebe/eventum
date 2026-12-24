@@ -650,21 +650,21 @@ func checkLinks(root string, out io.Writer) error {
 }
 
 var verdictCodeMap = map[policy.ValidationVerdict]string{
-	policy.ValidationVerdictVerdictMissingSpec:             "missing_spec",
-	policy.ValidationVerdictVerdictEmptyOwns:               "empty_owns",
-	policy.ValidationVerdictVerdictEmptyDone:               "empty_done",
-	policy.ValidationVerdictVerdictUnknownTarget:           "unknown_target",
-	policy.ValidationVerdictVerdictUnknownGuardGraph:       "unknown_guard_graph",
-	policy.ValidationVerdictVerdictUnknownGuardClaim:       "unknown_guard_claim",
-	policy.ValidationVerdictVerdictDuplicateMaintenance:    "dup_maint",
-	policy.ValidationVerdictVerdictUnknownMaintenanceGraph: "unknown_maint_graph",
-	policy.ValidationVerdictVerdictUnknownMaintenanceClaim: "unknown_maint_claim",
-	policy.ValidationVerdictVerdictUnknownMaintenanceTarget:"unknown_maint_target",
-	policy.ValidationVerdictVerdictUnknownStepClaim:        "unknown_step_claim",
-	policy.ValidationVerdictVerdictUnknownStepHandle:       "unknown_step_handle",
-	policy.ValidationVerdictVerdictUnknownExpectClaim:      "unknown_expect_claim",
-	policy.ValidationVerdictVerdictUnsortedStarts:          "unsorted_starts",
-	policy.ValidationVerdictVerdictUnknownStartTarget:     "unknown_start_target",
+	policy.ValidationVerdictVerdictMissingSpec:              "missing_spec",
+	policy.ValidationVerdictVerdictEmptyOwns:                "empty_owns",
+	policy.ValidationVerdictVerdictEmptyDone:                "empty_done",
+	policy.ValidationVerdictVerdictUnknownTarget:            "unknown_target",
+	policy.ValidationVerdictVerdictUnknownGuardGraph:        "unknown_guard_graph",
+	policy.ValidationVerdictVerdictUnknownGuardClaim:        "unknown_guard_claim",
+	policy.ValidationVerdictVerdictDuplicateMaintenance:     "dup_maint",
+	policy.ValidationVerdictVerdictUnknownMaintenanceGraph:  "unknown_maint_graph",
+	policy.ValidationVerdictVerdictUnknownMaintenanceClaim:  "unknown_maint_claim",
+	policy.ValidationVerdictVerdictUnknownMaintenanceTarget: "unknown_maint_target",
+	policy.ValidationVerdictVerdictUnknownStepClaim:         "unknown_step_claim",
+	policy.ValidationVerdictVerdictUnknownStepHandle:        "unknown_step_handle",
+	policy.ValidationVerdictVerdictUnknownExpectClaim:       "unknown_expect_claim",
+	policy.ValidationVerdictVerdictUnsortedStarts:           "unsorted_starts",
+	policy.ValidationVerdictVerdictUnknownStartTarget:       "unknown_start_target",
 }
 
 func checkerVerdictErr(v policy.ValidationVerdict, err error, a, b string) error {

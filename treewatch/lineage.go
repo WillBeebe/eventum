@@ -68,18 +68,18 @@ type ChildObservation struct {
 
 // ChildTrackState holds the durable per-child state tracked by Lineage Escalator.
 type ChildTrackState struct {
-	ChildSwarmID            string `json:"child_swarm_id"`
-	DeadLetterLatched       bool   `json:"dead_letter_latched"`
-	DeadLetterSinceUnixSec  int64  `json:"dead_letter_since_unix_sec,omitempty"`
-	DeadLetterEscalated     bool   `json:"dead_letter_escalated"`
-	AttentionSinceUnixSec   int64  `json:"attention_since_unix_sec,omitempty"`
-	LastProgressUnixSec     int64  `json:"last_progress_unix_sec,omitempty"`
-	LastProgressBoardSeq    uint64 `json:"last_progress_board_seq,omitempty"`
-	ProgressInitialized     bool   `json:"progress_initialized,omitempty"`
-	LastAdvisoryUnixSec     int64  `json:"last_advisory_unix_sec,omitempty"`
-	HasEmittedAdvisory      bool   `json:"has_emitted_advisory,omitempty"`
-	AdvisoryCount           uint64 `json:"advisory_count,omitempty"`
-	LastObservedBoardSeq    uint64 `json:"last_observed_board_seq,omitempty"`
+	ChildSwarmID           string `json:"child_swarm_id"`
+	DeadLetterLatched      bool   `json:"dead_letter_latched"`
+	DeadLetterSinceUnixSec int64  `json:"dead_letter_since_unix_sec,omitempty"`
+	DeadLetterEscalated    bool   `json:"dead_letter_escalated"`
+	AttentionSinceUnixSec  int64  `json:"attention_since_unix_sec,omitempty"`
+	LastProgressUnixSec    int64  `json:"last_progress_unix_sec,omitempty"`
+	LastProgressBoardSeq   uint64 `json:"last_progress_board_seq,omitempty"`
+	ProgressInitialized    bool   `json:"progress_initialized,omitempty"`
+	LastAdvisoryUnixSec    int64  `json:"last_advisory_unix_sec,omitempty"`
+	HasEmittedAdvisory     bool   `json:"has_emitted_advisory,omitempty"`
+	AdvisoryCount          uint64 `json:"advisory_count,omitempty"`
+	LastObservedBoardSeq   uint64 `json:"last_observed_board_seq,omitempty"`
 }
 
 // LineageState is the complete immutable-by-convention state of the Lineage Escalator.

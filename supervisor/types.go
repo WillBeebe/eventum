@@ -283,17 +283,17 @@ type ExplainReport struct {
 
 // TickResult summarizes one deterministic supervisor reconciliation tick.
 type TickResult struct {
-	Tick               uint64            `json:"tick"`
-	LeaseEpoch         uint64            `json:"lease_epoch"`
-	ShadowMode         bool              `json:"shadow_mode"`
-	Paused             bool              `json:"paused"`
-	SwarmsObserved     int               `json:"swarms_observed"`
-	ObligationsChecked int               `json:"obligations_checked"`
-	DecisionsLogged    int               `json:"decisions_logged"`
-	EffectsDispatched  int               `json:"effects_dispatched"`
-	EffectsDeduplicated int              `json:"effects_deduplicated"`
-	RateLimitedCount   int               `json:"rate_limited_count"`
-	DeadLetteredCount  int               `json:"dead_lettered_count"`
-	SwarmErrors        map[string]string `json:"swarm_errors,omitempty"`
-	Errors             []string          `json:"errors,omitempty"`
+	Tick                uint64            `json:"tick"`
+	LeaseEpoch          uint64            `json:"lease_epoch"`
+	ShadowMode          bool              `json:"shadow_mode"`
+	Paused              bool              `json:"paused"`
+	SwarmsObserved      int               `json:"swarms_observed"`
+	ObligationsChecked  int               `json:"obligations_checked"`
+	DecisionsLogged     int               `json:"decisions_logged"`
+	EffectsDispatched   int               `json:"effects_dispatched"`
+	EffectsDeduplicated int               `json:"effects_deduplicated"`
+	RateLimitedCount    int               `json:"rate_limited_count"`
+	DeadLetteredCount   int               `json:"dead_lettered_count"`
+	SwarmErrors         map[string]string `json:"swarm_errors,omitempty"`
+	Errors              []string          `json:"errors,omitempty"`
 }

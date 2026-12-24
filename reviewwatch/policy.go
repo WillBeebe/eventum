@@ -811,7 +811,7 @@ func (r *Reconciler) applyRepairResult(ctx context.Context, ob *ReviewObligation
 		obNext.CurrentAssignment = &nectere.ReviewAssignment{
 			AssignmentID: res.AssignmentID, Epoch: obNext.Epoch,
 			Reviewer: nectere.ReviewerIdentity{MemberName: res.ReviewerID, Eligible: true, Active: true},
-			State: nectere.AssignmentAssigned, AssignedAt: now, ReasonRef: res.ReasonRef,
+			State:    nectere.AssignmentAssigned, AssignedAt: now, ReasonRef: res.ReasonRef,
 		}
 		obNext.ProbedAssignmentID, obNext.ProbeCount, obNext.LastProbeAt, obNext.NextProbeAt = res.AssignmentID, 0, nil, nil
 		updateLastProgress(&obNext.LastProgressAt, now)
@@ -1043,7 +1043,7 @@ func buildAttentionRows(obs []ReviewObligation) []OperatorAttentionRow {
 		rows = append(rows, OperatorAttentionRow{
 			SwarmID: ob.Subject.SwarmID, TaskName: ob.Subject.TaskName, StageID: ob.Subject.StageID,
 			SlotID: ob.Slot.SlotID, Epoch: ob.Epoch, State: ob.State, ExpectedSubject: ob.Subject,
-			Pins: OperatorPinSummary{RequiredFamily: ob.Slot.RequiredFamily, PinnedReviewer: ob.Slot.PinnedReviewer, GuidedPin: ob.Slot.GuidedPin},
+			Pins:           OperatorPinSummary{RequiredFamily: ob.Slot.RequiredFamily, PinnedReviewer: ob.Slot.PinnedReviewer, GuidedPin: ob.Slot.GuidedPin},
 			SatisfiedSlots: satisfied, BlockedReason: firstNonEmpty(ob.BlockedReason, ob.SafetyHoldReason, "attention required"),
 			LastProgressAt: lp, ActiveJob: cloneJobPtr(ob.ActiveJob), NextSafeAction: nextAction, PriorRejectionReason: ob.PriorRejectionReason,
 		})

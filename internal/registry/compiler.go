@@ -277,12 +277,12 @@ func compileNormalized(reg contract.Registry, live bool, bindings HostBindings, 
 			}
 			tErr, fErr := rmpfari.TryValidateTargetBinding(rmpfari.TargetBindingIn{
 				TargetId: t.ID, Disabled: pb.Disabled,
-				AdapterValid: pb.Adapter != "" && contract.ValidateID(pb.Adapter) == nil,
-				DigestValid: contract.ValidateDigest(pb.ContentDigest) == nil,
-				DigestMismatch: t.ContentDigest != "" && t.ContentDigest != pb.ContentDigest,
+				AdapterValid:    pb.Adapter != "" && contract.ValidateID(pb.Adapter) == nil,
+				DigestValid:     contract.ValidateDigest(pb.ContentDigest) == nil,
+				DigestMismatch:  t.ContentDigest != "" && t.ContentDigest != pb.ContentDigest,
 				AdapterMismatch: t.Adapter != "" && t.Adapter != pb.Adapter,
-				SupportsVerify: pb.Capabilities.SupportsVerifyLevel(t.Verify),
-				NeedsPrecond: t.EffectMode == contract.EffectModeIrreversible || t.RequiresPrecondition,
+				SupportsVerify:  pb.Capabilities.SupportsVerifyLevel(t.Verify),
+				NeedsPrecond:    t.EffectMode == contract.EffectModeIrreversible || t.RequiresPrecondition,
 				SupportsPrecond: pb.Capabilities.SupportsPrecondition,
 			})
 			if fErr != nil || !tErr.Ok {
