@@ -358,7 +358,12 @@ func TestAuthDisclosureHopBudgetAndManualEpochTransfer(t *testing.T) {
 		t.Fatalf("SignFrame okFr: %v", err)
 	}
 	badSig := signedOK
-	badSig.SignatureHex = "00" + signedOK.SignatureHex[2:]
+	// Always change the first byte, including when it is already zero.
+	firstByte := "00"
+	if signedOK.SignatureHex[:2] == firstByte {
+		firstByte = "01"
+	}
+	badSig.SignatureHex = firstByte + signedOK.SignatureHex[2:]
 	if _, err := f.peerB.ReceiveSignedFrame(ctx, badSig); !contract.IsReason(err, contract.ReasonProofInvalid) {
 		t.Fatalf("expected ReasonProofInvalid on tampered signature, got %v", err)
 	}
