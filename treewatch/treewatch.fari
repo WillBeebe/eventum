@@ -1,0 +1,250 @@
+fari 5
+
+export application treewatch_policy
+
+profile
+    name "eventum_treewatch_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    max_call_depth 32
+end
+
+export record LineageDecision
+    emit: Bool
+    obligation_class: Utf8<0, 32>
+    reason_code: Utf8<0, 64>
+    stuck_seconds: Int64
+    latch_dead_letter: Bool
+end
+
+export record BridgeDecision
+    action: Utf8<0, 32>
+    reason_code: Utf8<0, 64>
+    next_attempt: Int64
+    backoff_seconds: Int64
+    escalate: Bool
+    reset_episode: Bool
+end
+
+pure fn clamp_non_neg(v: Int64) -> Int64
+    if v < 0 then 0 else v end
+end
+
+# ---------------------------------------------------------------------------
+# Lineage Escalator Policy Decisions
+# ---------------------------------------------------------------------------
+
+export decision is_verified_child_edge(
+    verified: Bool,
+    depth: Int64,
+    parent_non_empty: Bool,
+    child_non_empty: Bool,
+    same_id: Bool,
+    claimed_parent_matches: Bool
+) -> Bool
+    verified && depth >= 1 && parent_non_empty && child_non_empty && !same_id && claimed_parent_matches
+end
+
+export decision eval_lineage_stall(
+    edge_verified: Bool,
+    terminal: Bool,
+    dead_letter_latched: Bool,
+    dead_letter_escalated: Bool,
+    dead_letter_stuck_sec: Int64,
+    has_attention: Bool,
+    attention_stuck_sec: Int64,
+    coordinator_waiting: Bool,
+    open_obligations: Int64,
+    zero_progress: Bool,
+    progress_stuck_sec: Int64,
+    stall_threshold_sec: Int64,
+    cooldown_allowed: Bool
+) -> LineageDecision
+    if !edge_verified then
+        LineageDecision {
+            emit: false,
+            obligation_class: "",
+            reason_code: "",
+            stuck_seconds: 0,
+            latch_dead_letter: dead_letter_latched
+        }
+    else
+        if terminal && !dead_letter_latched then
+            LineageDecision {
+                emit: false,
+                obligation_class: "",
+                reason_code: "",
+                stuck_seconds: 0,
+                latch_dead_letter: false
+            }
+        else
+            if dead_letter_latched then
+                let dl_stuck: Int64 = clamp_non_neg(dead_letter_stuck_sec)
+                if !dead_letter_escalated && dl_stuck > stall_threshold_sec then
+                    LineageDecision {
+                        emit: true,
+                        obligation_class: "dead_letter",
+                        reason_code: "dead_letter_stall",
+                        stuck_seconds: dl_stuck,
+                        latch_dead_letter: true
+                    }
+                else
+                    LineageDecision {
+                        emit: false,
+                        obligation_class: "",
+                        reason_code: "",
+                        stuck_seconds: 0,
+                        latch_dead_letter: true
+                    }
+                end
+            else
+                if has_attention then
+                    let att_stuck: Int64 = clamp_non_neg(attention_stuck_sec)
+                    if att_stuck > stall_threshold_sec && cooldown_allowed then
+                        LineageDecision {
+                            emit: true,
+                            obligation_class: "attention",
+                            reason_code: "unresolved_attention_stall",
+                            stuck_seconds: att_stuck,
+                            latch_dead_letter: false
+                        }
+                    else
+                        LineageDecision {
+                            emit: false,
+                            obligation_class: "",
+                            reason_code: "",
+                            stuck_seconds: 0,
+                            latch_dead_letter: false
+                        }
+                    end
+                else
+                    if coordinator_waiting && open_obligations > 0 && zero_progress then
+                        let prog_stuck: Int64 = clamp_non_neg(progress_stuck_sec)
+                        if prog_stuck > stall_threshold_sec && cooldown_allowed then
+                            LineageDecision {
+                                emit: true,
+                                obligation_class: "open_obligations",
+                                reason_code: "coordinator_zero_progress",
+                                stuck_seconds: prog_stuck,
+                                latch_dead_letter: false
+                            }
+                        else
+                            LineageDecision {
+                                emit: false,
+                                obligation_class: "",
+                                reason_code: "",
+                                stuck_seconds: 0,
+                                latch_dead_letter: false
+                            }
+                        end
+                    else
+                        LineageDecision {
+                            emit: false,
+                            obligation_class: "",
+                            reason_code: "",
+                            stuck_seconds: 0,
+                            latch_dead_letter: false
+                        }
+                    end
+                end
+            end
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# BridgeWatch Policy Decisions (Zero URLs, Backoff 30s -> 120s -> 300s)
+# ---------------------------------------------------------------------------
+
+export decision is_valid_bridge_state(s: Utf8<0, 32>) -> Bool
+    str_eq(s, "healthy") || str_eq(s, "degraded") || str_eq(s, "unavailable")
+end
+
+export decision bridge_needs_reconnect(
+    bridge_state: Utf8<0, 32>,
+    online_peers: Int64,
+    active_remote_tasks: Int64
+) -> Bool
+    if str_eq(bridge_state, "unavailable") then
+        true
+    else
+        online_peers <= 0 && active_remote_tasks > 0
+    end
+end
+
+export decision bridge_backoff_sec(attempt: Int64) -> Int64
+    if attempt <= 1 then
+        30
+    else
+        if attempt == 2 then
+            120
+        else
+            300
+        end
+    end
+end
+
+export decision eval_bridge_watch(
+    bridge_state: Utf8<0, 32>,
+    online_peers: Int64,
+    active_remote_tasks: Int64,
+    failed_attempts: Int64,
+    in_flight: Bool,
+    escalated: Bool,
+    backoff_elapsed: Bool
+) -> BridgeDecision
+    if !bridge_needs_reconnect(bridge_state, online_peers, active_remote_tasks) then
+        BridgeDecision {
+            action: "noop",
+            reason_code: "",
+            next_attempt: 0,
+            backoff_seconds: 0,
+            escalate: false,
+            reset_episode: failed_attempts > 0 || escalated || in_flight
+        }
+    else
+        if failed_attempts >= 3 then
+            if escalated then
+                BridgeDecision {
+                    action: "noop",
+                    reason_code: "",
+                    next_attempt: 0,
+                    backoff_seconds: 300,
+                    escalate: false,
+                    reset_episode: false
+                }
+            else
+                BridgeDecision {
+                    action: "bridge_escalate",
+                    reason_code: "bridge_reconnect_exhausted",
+                    next_attempt: 0,
+                    backoff_seconds: 300,
+                    escalate: true,
+                    reset_episode: false
+                }
+            end
+        else
+            if in_flight || !backoff_elapsed then
+                BridgeDecision {
+                    action: "wait",
+                    reason_code: "",
+                    next_attempt: 0,
+                    backoff_seconds: bridge_backoff_sec(failed_attempts),
+                    escalate: false,
+                    reset_episode: false
+                }
+            else
+                let attempt: Int64 = failed_attempts + 1
+                let reason: Utf8<0, 64> = if str_eq(bridge_state, "unavailable") then "bridge_unavailable" else "bridge_zero_online_peers" end
+                BridgeDecision {
+                    action: "bridge_reconnect",
+                    reason_code: reason,
+                    next_attempt: attempt,
+                    backoff_seconds: bridge_backoff_sec(attempt),
+                    escalate: false,
+                    reset_episode: false
+                }
+            end
+        end
+    end
+end
