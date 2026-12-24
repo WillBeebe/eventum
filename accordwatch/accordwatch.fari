@@ -1,0 +1,297 @@
+fari 5
+
+export application faripolicy
+
+profile
+    name "eventum_accordwatch_policy"
+    max_loop_steps 4096
+    max_alloc_bytes 4194304
+    max_call_depth 16
+end
+
+export record AccordEvalInput
+    phase: Utf8<0, 32>
+    state_phase: Utf8<0, 32>
+    state_gen: UInt64
+    state_epoch: UInt64
+    in_gen: UInt64
+    in_epoch: UInt64
+    now_unix: Int64
+    last_activity_unix: Int64
+    phase_opened_unix: Int64
+    probe_count: Int64
+    attempt_count: Int64
+    escalated: Bool
+    latched: Bool
+    next_action_unix: Int64
+    has_incapable_voter: Bool
+    has_local_probe_target: Bool
+end
+
+export record AccordEvalDecision
+    action: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    next_probe_count: Int64
+    next_attempt_count: Int64
+    next_escalated: Bool
+    next_latched: Bool
+    next_action_unix: Int64
+    stuck_seconds: Int64
+end
+
+export decision is_open_phase(phase: Utf8<0, 32>) -> Bool
+    str_eq(phase, "proposal_open") || str_eq(phase, "voting_open") || str_eq(phase, "ready_to_resolve")
+end
+
+export decision stall_threshold_sec(phase: Utf8<0, 32>) -> Int64
+    if str_eq(phase, "proposal_open") then
+        180
+    else
+        if str_eq(phase, "voting_open") then
+            300
+        else
+            if str_eq(phase, "ready_to_resolve") then
+                60
+            else
+                0
+            end
+        end
+    end
+end
+
+export decision backoff_sec(attempt: Int64, escalated: Bool) -> Int64
+    if escalated || attempt >= 3 then
+        600
+    else
+        if attempt <= 1 then
+            60
+        else
+            180
+        end
+    end
+end
+
+export decision is_incapable_pending_voter(phase: Utf8<0, 32>, accord_capable: Bool, has_voted: Bool) -> Bool
+    if str_eq(phase, "proposal_open") || str_eq(phase, "voting_open") then
+        !accord_capable && !has_voted
+    else
+        false
+    end
+end
+
+export decision is_local_probe_eligible(phase: Utf8<0, 32>, is_remote: Bool, accord_capable: Bool, has_proposed: Bool, has_voted: Bool) -> Bool
+    if is_remote || !accord_capable then
+        false
+    else
+        if str_eq(phase, "proposal_open") then
+            !has_proposed
+        else
+            if str_eq(phase, "voting_open") then
+                !has_voted
+            else
+                false
+            end
+        end
+    end
+end
+
+pure fn is_stale_cas(state_gen: UInt64, state_epoch: UInt64, in_gen: UInt64, in_epoch: UInt64) -> Bool
+    if state_gen == 0u64 && state_epoch == 0u64 then
+        false
+    else
+        if in_gen < state_gen then
+            true
+        else
+            in_gen == state_gen && in_epoch < state_epoch
+        end
+    end
+end
+
+pure fn has_cas_or_phase_advanced(state_gen: UInt64, state_epoch: UInt64, state_phase: Utf8<0, 32>, in_gen: UInt64, in_epoch: UInt64, in_phase: Utf8<0, 32>) -> Bool
+    if state_gen == 0u64 && state_epoch == 0u64 && str_eq(state_phase, "") then
+        false
+    else
+        if in_gen > state_gen || in_epoch > state_epoch then
+            true
+        else
+            !str_eq(state_phase, "") && !str_eq(in_phase, state_phase)
+        end
+    end
+end
+
+pure fn compute_elapsed(now_unix: Int64, last_activity_unix: Int64, phase_opened_unix: Int64) -> Int64
+    let ref_unix: Int64 = if last_activity_unix > 0 then last_activity_unix else phase_opened_unix end
+    if ref_unix <= 0 || now_unix <= ref_unix then
+        0
+    else
+        now_unix - ref_unix
+    end
+end
+
+pure fn decide_incapable(now_unix: Int64, elapsed: Int64, probes: Int64, attempts: Int64, escalated: Bool, next_act: Int64) -> AccordEvalDecision
+    if next_act > 0 && now_unix < next_act then
+        AccordEvalDecision {
+            action: "noop",
+            reason: "cooldown_active",
+            next_probe_count: probes,
+            next_attempt_count: attempts,
+            next_escalated: escalated,
+            next_latched: false,
+            next_action_unix: next_act,
+            stuck_seconds: elapsed
+        }
+    else
+        if escalated || attempts >= 3 then
+            AccordEvalDecision {
+                action: "dead_letter_latch",
+                reason: "accord_voter_incapable",
+                next_probe_count: probes,
+                next_attempt_count: attempts,
+                next_escalated: escalated,
+                next_latched: true,
+                next_action_unix: 0,
+                stuck_seconds: elapsed
+            }
+        else
+            let na: Int64 = attempts + 1
+            let cool: Int64 = now_unix + backoff_sec(na, true)
+            AccordEvalDecision {
+                action: "escalate_attention",
+                reason: "accord_voter_incapable",
+                next_probe_count: probes,
+                next_attempt_count: na,
+                next_escalated: true,
+                next_latched: false,
+                next_action_unix: cool,
+                stuck_seconds: elapsed
+            }
+        end
+    end
+end
+
+pure fn decide_stalled(phase: Utf8<0, 32>, now_unix: Int64, elapsed: Int64, probes: Int64, attempts: Int64, escalated: Bool, next_act: Int64, has_local_target: Bool) -> AccordEvalDecision
+    if next_act > 0 && now_unix < next_act then
+        AccordEvalDecision {
+            action: "noop",
+            reason: "cooldown_active",
+            next_probe_count: probes,
+            next_attempt_count: attempts,
+            next_escalated: escalated,
+            next_latched: false,
+            next_action_unix: next_act,
+            stuck_seconds: elapsed
+        }
+    else
+        if escalated || attempts >= 3 then
+            AccordEvalDecision {
+                action: "dead_letter_latch",
+                reason: "accord_quorum_stalled",
+                next_probe_count: probes,
+                next_attempt_count: attempts,
+                next_escalated: escalated,
+                next_latched: true,
+                next_action_unix: 0,
+                stuck_seconds: elapsed
+            }
+        else
+            let can_probe_phase: Bool = str_eq(phase, "proposal_open") || str_eq(phase, "voting_open")
+            if can_probe_phase && has_local_target && probes < 2 && attempts < 3 then
+                let np: Int64 = probes + 1
+                let na: Int64 = attempts + 1
+                let cool: Int64 = now_unix + backoff_sec(na, false)
+                AccordEvalDecision {
+                    action: "probe_voter",
+                    reason: "accord_quorum_stalled",
+                    next_probe_count: np,
+                    next_attempt_count: na,
+                    next_escalated: false,
+                    next_latched: false,
+                    next_action_unix: cool,
+                    stuck_seconds: elapsed
+                }
+            else
+                let na: Int64 = attempts + 1
+                let cool: Int64 = now_unix + backoff_sec(na, true)
+                AccordEvalDecision {
+                    action: "escalate_attention",
+                    reason: "accord_quorum_stalled",
+                    next_probe_count: probes,
+                    next_attempt_count: na,
+                    next_escalated: true,
+                    next_latched: false,
+                    next_action_unix: cool,
+                    stuck_seconds: elapsed
+                }
+            end
+        end
+    end
+end
+
+export decision evaluate_accord(in: AccordEvalInput) -> AccordEvalDecision
+    if is_stale_cas(in.state_gen, in.state_epoch, in.in_gen, in.in_epoch) then
+        AccordEvalDecision {
+            action: "noop",
+            reason: "stale_cas",
+            next_probe_count: in.probe_count,
+            next_attempt_count: in.attempt_count,
+            next_escalated: in.escalated,
+            next_latched: in.latched,
+            next_action_unix: in.next_action_unix,
+            stuck_seconds: 0
+        }
+    else
+        if !is_open_phase(in.phase) then
+            AccordEvalDecision {
+                action: "noop",
+                reason: "accord_not_open",
+                next_probe_count: 0,
+                next_attempt_count: 0,
+                next_escalated: false,
+                next_latched: false,
+                next_action_unix: 0,
+                stuck_seconds: 0
+            }
+        else
+            let reset: Bool = has_cas_or_phase_advanced(in.state_gen, in.state_epoch, in.state_phase, in.in_gen, in.in_epoch, in.phase)
+            let probes: Int64 = if reset then 0 else in.probe_count end
+            let attempts: Int64 = if reset then 0 else in.attempt_count end
+            let escalated: Bool = if reset then false else in.escalated end
+            let latched: Bool = if reset then false else in.latched end
+            let next_act: Int64 = if reset then 0 else in.next_action_unix end
+            if latched then
+                AccordEvalDecision {
+                    action: "noop",
+                    reason: "dead_letter_latched",
+                    next_probe_count: probes,
+                    next_attempt_count: attempts,
+                    next_escalated: escalated,
+                    next_latched: true,
+                    next_action_unix: 0,
+                    stuck_seconds: 0
+                }
+            else
+                let elapsed: Int64 = compute_elapsed(in.now_unix, in.last_activity_unix, in.phase_opened_unix)
+                let check_incapable: Bool = (str_eq(in.phase, "proposal_open") || str_eq(in.phase, "voting_open")) && in.has_incapable_voter
+                if check_incapable then
+                    decide_incapable(in.now_unix, elapsed, probes, attempts, escalated, next_act)
+                else
+                    let threshold: Int64 = stall_threshold_sec(in.phase)
+                    if elapsed <= threshold then
+                        AccordEvalDecision {
+                            action: "noop",
+                            reason: "within_window",
+                            next_probe_count: probes,
+                            next_attempt_count: attempts,
+                            next_escalated: escalated,
+                            next_latched: false,
+                            next_action_unix: next_act,
+                            stuck_seconds: elapsed
+                        }
+                    else
+                        decide_stalled(in.phase, in.now_unix, elapsed, probes, attempts, escalated, next_act, in.has_local_probe_target)
+                    end
+                end
+            end
+        end
+    end
+end
