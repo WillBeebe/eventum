@@ -50,37 +50,45 @@ const (
 	ReasonDispatchUnmatchable Reason = "dispatch_unmatchable"
 	ReasonDispatchPaused      Reason = "dispatch_paused"
 	ReasonRemoteLeaseOrphaned Reason = "remote_lease_orphaned"
+	ReasonLocalLeaseUnstarted Reason = "local_lease_unstarted"
+	ReasonHeldFrontierIdle    Reason = "held_frontier_idle"
 )
 
 // Canonical policy defaults matching dispatch_watch.fari.
 const (
-	DefaultUnmatchableThreshold    = 60 * time.Second
-	DefaultPausedThreshold         = 0 * time.Second
-	DefaultReconnectHeartbeatGrace = 30 * time.Second
-	DefaultBaseBackoff             = 30 * time.Second
-	DefaultBackoffMultiplier       = 2
-	MaxProbeAttempts               = 2
-	MaxTotalAttempts               = 3
+	DefaultUnmatchableThreshold         = 60 * time.Second
+	DefaultPausedThreshold              = 0 * time.Second
+	DefaultReconnectHeartbeatGrace      = 30 * time.Second
+	DefaultLocalLeaseUnstartedThreshold = 45 * time.Second
+	DefaultHeldFrontierIdleThreshold    = 60 * time.Second
+	DefaultBaseBackoff                  = 30 * time.Second
+	DefaultBackoffMultiplier            = 2
+	MaxProbeAttempts                    = 2
+	MaxTotalAttempts                    = 3
 )
 
 // Policy configures deterministic thresholds and backoff parameters.
 // Zero values normalize to package defaults.
 type Policy struct {
-	UnmatchableThreshold    time.Duration `json:"unmatchable_threshold"`
-	PausedThreshold         time.Duration `json:"paused_threshold"`
-	ReconnectHeartbeatGrace time.Duration `json:"reconnect_heartbeat_grace"`
-	BaseBackoff             time.Duration `json:"base_backoff"`
-	BackoffMultiplier       int           `json:"backoff_multiplier"`
+	UnmatchableThreshold         time.Duration `json:"unmatchable_threshold"`
+	PausedThreshold              time.Duration `json:"paused_threshold"`
+	ReconnectHeartbeatGrace      time.Duration `json:"reconnect_heartbeat_grace"`
+	LocalLeaseUnstartedThreshold time.Duration `json:"local_lease_unstarted_threshold"`
+	HeldFrontierIdleThreshold    time.Duration `json:"held_frontier_idle_threshold"`
+	BaseBackoff                  time.Duration `json:"base_backoff"`
+	BackoffMultiplier            int           `json:"backoff_multiplier"`
 }
 
 // DefaultPolicy returns the canonical liveness policy.
 func DefaultPolicy() Policy {
 	return Policy{
-		UnmatchableThreshold:    DefaultUnmatchableThreshold,
-		PausedThreshold:         DefaultPausedThreshold,
-		ReconnectHeartbeatGrace: DefaultReconnectHeartbeatGrace,
-		BaseBackoff:             DefaultBaseBackoff,
-		BackoffMultiplier:       DefaultBackoffMultiplier,
+		UnmatchableThreshold:         DefaultUnmatchableThreshold,
+		PausedThreshold:              DefaultPausedThreshold,
+		ReconnectHeartbeatGrace:      DefaultReconnectHeartbeatGrace,
+		LocalLeaseUnstartedThreshold: DefaultLocalLeaseUnstartedThreshold,
+		HeldFrontierIdleThreshold:    DefaultHeldFrontierIdleThreshold,
+		BaseBackoff:                  DefaultBaseBackoff,
+		BackoffMultiplier:            DefaultBackoffMultiplier,
 	}
 }
 
@@ -93,6 +101,12 @@ func (p Policy) normalized() Policy {
 	}
 	if p.ReconnectHeartbeatGrace < 0 {
 		p.ReconnectHeartbeatGrace = DefaultReconnectHeartbeatGrace
+	}
+	if p.LocalLeaseUnstartedThreshold <= 0 {
+		p.LocalLeaseUnstartedThreshold = DefaultLocalLeaseUnstartedThreshold
+	}
+	if p.HeldFrontierIdleThreshold <= 0 {
+		p.HeldFrontierIdleThreshold = DefaultHeldFrontierIdleThreshold
 	}
 	if p.BaseBackoff <= 0 {
 		p.BaseBackoff = DefaultBaseBackoff
@@ -150,6 +164,14 @@ type Input struct {
 	ReconnectedAt      time.Time `json:"reconnected_at,omitempty"`
 	LastHeartbeatAt    time.Time `json:"last_heartbeat_at,omitempty"`
 
+	// Condition (d): local leased task whose assignee has not started working.
+	LeaseActive   bool      `json:"lease_active,omitempty"`
+	MemberWorking bool      `json:"member_working,omitempty"`
+	LeasedAt      time.Time `json:"leased_at,omitempty"`
+
+	// Condition (e): frontier idle with ready held tasks waiting on release.
+	HeldReadyCount int `json:"held_ready_count,omitempty"`
+
 	// Optional earlier observation timestamp supplied by the adapter (<= Now).
 	ConditionObservedAt time.Time `json:"condition_observed_at,omitempty"`
 }
@@ -193,7 +215,7 @@ func IsValidAction(a Action) bool {
 // IsValidReason reports whether r is a canonical dispatchwatch reason.
 func IsValidReason(r Reason) bool {
 	switch r {
-	case ReasonNone, ReasonDispatchUnmatchable, ReasonDispatchPaused, ReasonRemoteLeaseOrphaned:
+	case ReasonNone, ReasonDispatchUnmatchable, ReasonDispatchPaused, ReasonRemoteLeaseOrphaned, ReasonLocalLeaseUnstarted, ReasonHeldFrontierIdle:
 		return true
 	default:
 		return false

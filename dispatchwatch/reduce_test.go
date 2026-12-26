@@ -524,3 +524,158 @@ func TestReduce_RetainsProbingEscalatedPhaseOnUnelapsedFaultSwitch(t *testing.T)
 		}
 	}
 }
+
+func TestConditionD_LocalLeaseUnstartedAndPrecedence(t *testing.T) {
+	t0 := baseTime()
+	mkLocal := func(at time.Time, leasedAt time.Time, working bool, remote bool) Input {
+		return Input{
+			SwarmID:            "swm-d",
+			ObligationID:       "ob-d",
+			Generation:         1,
+			Epoch:              1,
+			Now:                at,
+			ActiveLeases:       1,
+			EligibleWorkers:    2,
+			LeaseActive:        true,
+			MemberWorking:      working,
+			LeasedAt:           leasedAt,
+			RemoteComlinkLease: remote,
+		}
+	}
+
+	// Within 45s of LeasedAt: observing.
+	d0 := Reduce(State{}, mkLocal(t0.Add(44*time.Second), t0, false, false))
+	if d0.Action != ActionNoOp || d0.NextState.Phase != PhaseObserving || d0.Reason != ReasonLocalLeaseUnstarted {
+		t.Fatalf("at 44s: expected noop/observing/local_lease_unstarted, got %+v", d0)
+	}
+
+	// At 45s: Probe 1.
+	d1 := Reduce(d0.NextState, mkLocal(t0.Add(45*time.Second), t0, false, false))
+	if d1.Action != ActionProbeDispatch || d1.Reason != ReasonLocalLeaseUnstarted || d1.Attempt != 1 {
+		t.Fatalf("at 45s: expected probe 1, got %+v", d1)
+	}
+
+	// At +30s: Probe 2.
+	d2 := Reduce(d1.NextState, mkLocal(t0.Add(75*time.Second), t0, false, false))
+	if d2.Action != ActionProbeDispatch || d2.Attempt != 2 {
+		t.Fatalf("at 75s: expected probe 2, got %+v", d2)
+	}
+
+	// At +60s: Escalate.
+	d3 := Reduce(d2.NextState, mkLocal(t0.Add(135*time.Second), t0, false, false))
+	if d3.Action != ActionEscalateAttention || d3.Reason != ReasonLocalLeaseUnstarted || d3.Attempt != 3 {
+		t.Fatalf("at 135s: expected escalate, got %+v", d3)
+	}
+
+	// At +120s: DeadLetter.
+	d4 := Reduce(d3.NextState, mkLocal(t0.Add(255*time.Second), t0, false, false))
+	if d4.Action != ActionDeadLetterLatch || d4.NextState.Phase != PhaseDeadLetter {
+		t.Fatalf("at 255s: expected dead_letter, got %+v", d4)
+	}
+
+	// MemberWorking=true clears condition back to healthy.
+	dHealthy := Reduce(d1.NextState, mkLocal(t0.Add(50*time.Second), t0, true, false))
+	if dHealthy.Action != ActionNoOp || dHealthy.NextState.Phase != PhaseHealthy || dHealthy.Reason != ReasonNone {
+		t.Fatalf("expected recovery when member_working=true, got %+v", dHealthy)
+	}
+
+	// RemoteComlinkLease=true must NOT trigger local_lease_unstarted.
+	dRemote := Reduce(State{}, mkLocal(t0.Add(50*time.Second), t0, false, true))
+	if dRemote.Reason == ReasonLocalLeaseUnstarted {
+		t.Fatalf("remote lease must not trigger local_lease_unstarted: %+v", dRemote)
+	}
+
+	// Zero LeasedAt falls back to ConditionObservedAt.
+	dFallback := Reduce(State{}, Input{
+		SwarmID:             "swm-d",
+		ObligationID:        "ob-d2",
+		Generation:          1,
+		Epoch:               1,
+		Now:                 t0.Add(45 * time.Second),
+		ActiveLeases:        1,
+		EligibleWorkers:     1,
+		LeaseActive:         true,
+		MemberWorking:       false,
+		ConditionObservedAt: t0,
+	})
+	if dFallback.Action != ActionProbeDispatch || dFallback.Reason != ReasonLocalLeaseUnstarted {
+		t.Fatalf("expected ConditionObservedAt fallback to fire probe at 45s, got %+v", dFallback)
+	}
+
+	// Precedence: remote_lease_orphaned > local_lease_unstarted > dispatch_paused.
+	r := classifyCondition(Input{
+		RemoteComlinkLease: true,
+		ReconnectedAt:      t0,
+		LeaseActive:        true,
+		MemberWorking:      false,
+		DispatcherPaused:   true,
+		ReadyFrontierCount: 1,
+	})
+	if r != ReasonRemoteLeaseOrphaned {
+		t.Fatalf("precedence got %q, want %q", r, ReasonRemoteLeaseOrphaned)
+	}
+	r2 := classifyCondition(Input{
+		RemoteComlinkLease: false,
+		LeaseActive:        true,
+		MemberWorking:      false,
+		DispatcherPaused:   true,
+		ReadyFrontierCount: 1,
+	})
+	if r2 != ReasonLocalLeaseUnstarted {
+		t.Fatalf("precedence got %q, want %q", r2, ReasonLocalLeaseUnstarted)
+	}
+}
+
+func TestConditionE_HeldFrontierIdleSkipsProbeAndEscalatesDirectly(t *testing.T) {
+	t0 := baseTime()
+	mkHeld := func(at time.Time) Input {
+		return Input{
+			SwarmID:             "swm-e",
+			ObligationID:        "ob-e",
+			Generation:          1,
+			Epoch:               1,
+			Now:                 at,
+			ActiveLeases:        0,
+			ReadyFrontierCount:  0,
+			HeldReadyCount:      2,
+			EligibleWorkers:     0,
+			ConditionObservedAt: t0,
+		}
+	}
+
+	// At 59s: still observing (<60s).
+	d0 := Reduce(State{}, mkHeld(t0.Add(59*time.Second)))
+	if d0.Action != ActionNoOp || d0.NextState.Phase != PhaseObserving || d0.Reason != ReasonHeldFrontierIdle {
+		t.Fatalf("at 59s: expected noop/observing/held_frontier_idle, got %+v", d0)
+	}
+
+	// At 60s (>=60s): skips probe_dispatch and directly emits escalate_attention (Attempt 1).
+	d1 := Reduce(d0.NextState, mkHeld(t0.Add(60*time.Second)))
+	if d1.Action != ActionEscalateAttention || d1.Reason != ReasonHeldFrontierIdle || d1.NextState.Phase != PhaseEscalated || d1.Attempt != 1 || d1.NextState.ProbeCount != 0 {
+		t.Fatalf("at 60s: expected direct escalate_attention, got %+v", d1)
+	}
+
+	// Mid-backoff at 89s: noop (max 1 escalation per gen/epoch).
+	dMid := Reduce(d1.NextState, mkHeld(t0.Add(89*time.Second)))
+	if dMid.Action != ActionNoOp || dMid.NextState.Phase != PhaseEscalated {
+		t.Fatalf("at 89s: expected noop during escalation backoff, got %+v", dMid)
+	}
+
+	// At 90s (60s + 30s base backoff): dead_letter_latch directly, no second escalation.
+	d2 := Reduce(dMid.NextState, mkHeld(t0.Add(90*time.Second)))
+	if d2.Action != ActionDeadLetterLatch || d2.NextState.Phase != PhaseDeadLetter || !d2.NextState.DeadLettered || d2.Attempt != 1 {
+		t.Fatalf("at 90s: expected dead_letter_latch, got %+v", d2)
+	}
+
+	// ActiveLeases > 0 or ReadyFrontierCount > 0 prevents held_frontier_idle.
+	if r := classifyCondition(Input{ActiveLeases: 1, HeldReadyCount: 2, EligibleWorkers: 1}); r != ReasonNone {
+		t.Fatalf("active lease should prevent held_frontier_idle, got %q", r)
+	}
+	if r := classifyCondition(Input{ReadyFrontierCount: 1, HeldReadyCount: 2, EligibleWorkers: 1}); r != ReasonNone {
+		t.Fatalf("ready frontier should prevent held_frontier_idle, got %q", r)
+	}
+	// When EligibleWorkers == 0 AND HeldReadyCount > 0 with no active leases/ready frontier, held_frontier_idle wins over dispatch_unmatchable.
+	if r := classifyCondition(Input{ActiveLeases: 0, ReadyFrontierCount: 0, HeldReadyCount: 1, EligibleWorkers: 0}); r != ReasonHeldFrontierIdle {
+		t.Fatalf("expected held_frontier_idle before dispatch_unmatchable, got %q", r)
+	}
+}

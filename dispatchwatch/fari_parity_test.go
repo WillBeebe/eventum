@@ -35,15 +35,20 @@ func TestFariSpecArtifactsPresentAndConsistent(t *testing.T) {
 		"export decision is_newer_cas",
 		"export decision classify_condition",
 		"export decision threshold_satisfied",
+		"export decision skips_probe",
 		"export decision backoff_seconds",
 		"export decision reduce_step",
 		`"dispatch_unmatchable"`,
 		`"dispatch_paused"`,
 		`"remote_lease_orphaned"`,
+		`"local_lease_unstarted"`,
+		`"held_frontier_idle"`,
 		`"probe_dispatch"`,
 		`"escalate_attention"`,
 		`"dead_letter_latch"`,
 		"elapsed_secs > 60",
+		"elapsed_secs >= 45",
+		"elapsed_secs >= 60",
 	}
 	for _, tok := range requiredFariTokens {
 		if !strings.Contains(fariSrc, tok) {
@@ -57,6 +62,11 @@ func TestFariSpecArtifactsPresentAndConsistent(t *testing.T) {
 		"scenario dispatch_watch_core_checks",
 		`threshold_satisfied("dispatch_unmatchable", 60) == false`,
 		`threshold_satisfied("dispatch_unmatchable", 61) == true`,
+		`threshold_satisfied("local_lease_unstarted", 44) == false`,
+		`threshold_satisfied("local_lease_unstarted", 45) == true`,
+		`threshold_satisfied("held_frontier_idle", 59) == false`,
+		`threshold_satisfied("held_frontier_idle", 60) == true`,
+		`skips_probe("held_frontier_idle") == true`,
 		`backoff_seconds(30, 1) == 30`,
 		`backoff_seconds(30, 2) == 60`,
 		`backoff_seconds(30, 3) == 120`,
@@ -95,9 +105,17 @@ func fariOracleThresholdSatisfied(reason Reason, elapsedSecs int64) bool {
 		return elapsedSecs >= 0
 	case ReasonRemoteLeaseOrphaned:
 		return elapsedSecs >= 30
+	case ReasonLocalLeaseUnstarted:
+		return elapsedSecs >= 45
+	case ReasonHeldFrontierIdle:
+		return elapsedSecs >= 60
 	default:
 		return false
 	}
+}
+
+func fariOracleSkipsProbe(reason Reason) bool {
+	return reason == ReasonHeldFrontierIdle
 }
 
 func fariOracleBackoffSeconds(baseSecs int64, attempt int) int64 {
@@ -127,7 +145,7 @@ func fariOracleReduceStep(curPhase Phase, probeCount, attemptCount int, escalate
 	if !backoffReady {
 		return fariStepDecision{action: ActionNoOp, nextPhase: curPhase, reason: reason, nextProbeCount: probeCount, nextAttemptCount: attemptCount}
 	}
-	if probeCount < 2 && attemptCount < 3 {
+	if !fariOracleSkipsProbe(reason) && probeCount < 2 && attemptCount < 3 {
 		nextAttempt := attemptCount + 1
 		return fariStepDecision{
 			action:           ActionProbeDispatch,
@@ -166,7 +184,8 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 	if !IsValidAction(ActionProbeDispatch) || !IsValidAction(ActionEscalateAttention) || !IsValidAction(ActionDeadLetterLatch) || IsValidAction("bogus") {
 		t.Fatalf("action validator parity mismatch")
 	}
-	if !IsValidReason(ReasonDispatchUnmatchable) || !IsValidReason(ReasonDispatchPaused) || !IsValidReason(ReasonRemoteLeaseOrphaned) || IsValidReason("other") {
+	if !IsValidReason(ReasonDispatchUnmatchable) || !IsValidReason(ReasonDispatchPaused) || !IsValidReason(ReasonRemoteLeaseOrphaned) ||
+		!IsValidReason(ReasonLocalLeaseUnstarted) || !IsValidReason(ReasonHeldFrontierIdle) || IsValidReason("other") {
 		t.Fatalf("reason validator parity mismatch")
 	}
 	if CanTransitionPhase(PhaseDeadLetter, PhaseHealthy) || !CanTransitionPhase(PhaseDeadLetter, PhaseDeadLetter) {
@@ -186,6 +205,7 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 		reason       Reason
 		buildInput   func(now time.Time) Input
 		elapsedSteps []int64
+		wantAttempts int
 	}{
 		{
 			reason: ReasonDispatchUnmatchable,
@@ -202,6 +222,7 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 				}
 			},
 			elapsedSteps: []int64{0, 60, 61, 80, 91, 140, 151, 200, 271, 400},
+			wantAttempts: MaxTotalAttempts,
 		},
 		{
 			reason: ReasonDispatchPaused,
@@ -220,6 +241,7 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 				}
 			},
 			elapsedSteps: []int64{0, 15, 30, 60, 90, 150, 210, 300},
+			wantAttempts: MaxTotalAttempts,
 		},
 		{
 			reason: ReasonRemoteLeaseOrphaned,
@@ -238,6 +260,45 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 				}
 			},
 			elapsedSteps: []int64{0, 29, 30, 45, 60, 100, 120, 200, 240, 360},
+			wantAttempts: MaxTotalAttempts,
+		},
+		{
+			reason: ReasonLocalLeaseUnstarted,
+			buildInput: func(now time.Time) Input {
+				return Input{
+					SwarmID:         "swm-parity",
+					ObligationID:    "ob-local",
+					Generation:      1,
+					Epoch:           1,
+					Now:             now,
+					ActiveLeases:    1,
+					EligibleWorkers: 2,
+					LeaseActive:     true,
+					MemberWorking:   false,
+					LeasedAt:        t0,
+				}
+			},
+			elapsedSteps: []int64{0, 44, 45, 60, 75, 110, 135, 200, 255, 400},
+			wantAttempts: MaxTotalAttempts,
+		},
+		{
+			reason: ReasonHeldFrontierIdle,
+			buildInput: func(now time.Time) Input {
+				return Input{
+					SwarmID:             "swm-parity",
+					ObligationID:        "ob-held",
+					Generation:          1,
+					Epoch:               1,
+					Now:                 now,
+					ActiveLeases:        0,
+					ReadyFrontierCount:  0,
+					HeldReadyCount:      2,
+					EligibleWorkers:     0,
+					ConditionObservedAt: t0,
+				}
+			},
+			elapsedSteps: []int64{0, 59, 60, 75, 90, 180},
+			wantAttempts: 1,
 		},
 	}
 
@@ -272,8 +333,8 @@ func TestFariPolicyDecisionsAndTransitionsParity(t *testing.T) {
 				}
 				st = got.NextState
 			}
-			if st.Phase != PhaseDeadLetter || st.AttemptCount != MaxTotalAttempts {
-				t.Fatalf("expected terminal dead_letter with %d attempts, got phase=%s attempts=%d", MaxTotalAttempts, st.Phase, st.AttemptCount)
+			if st.Phase != PhaseDeadLetter || st.AttemptCount != tc.wantAttempts {
+				t.Fatalf("expected terminal dead_letter with %d attempts, got phase=%s attempts=%d", tc.wantAttempts, st.Phase, st.AttemptCount)
 			}
 		})
 	}

@@ -44,6 +44,14 @@ type storedWatchEscalate struct {
 	swarmID       string
 	reasonCode    string
 	parentSwarmID string
+	obligationID  string
+	watcher       string
+	hasGen        bool
+	gen           uint64
+	hasEpoch      bool
+	epoch         uint64
+	hasAttempt    bool
+	attempt       uint64
 	result        WatchEscalateResult
 }
 
@@ -60,6 +68,7 @@ type MemoryWatchPort struct {
 	swarms           map[string]WatchSwarmSummary
 	lineageEdges     []WatchLineageEdge
 	obligations      map[string]map[string]WatchObligation
+	heldReadyCounts  map[string]int
 	bridge           WatchBridgeStatus
 	probeEffects     map[string]storedWatchProbe
 	escalateEffects  map[string]storedWatchEscalate
@@ -95,6 +104,7 @@ func NewMemoryWatchPort(cfg MemoryWatchPortConfig) *MemoryWatchPort {
 		clock:            clk,
 		swarms:           make(map[string]WatchSwarmSummary),
 		obligations:      make(map[string]map[string]WatchObligation),
+		heldReadyCounts:  make(map[string]int),
 		bridge:           bridge,
 		probeEffects:     make(map[string]storedWatchProbe),
 		escalateEffects:  make(map[string]storedWatchEscalate),
@@ -116,6 +126,18 @@ func (m *MemoryWatchPort) RemoveSwarm(swarmID string) {
 	defer m.mu.Unlock()
 	delete(m.swarms, swarmID)
 	delete(m.obligations, swarmID)
+	delete(m.heldReadyCounts, swarmID)
+}
+
+// SetHeldReadyCount overrides the swarm-level held_ready_count returned by ListObligations.
+func (m *MemoryWatchPort) SetHeldReadyCount(swarmID string, count int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if count <= 0 {
+		delete(m.heldReadyCounts, swarmID)
+		return
+	}
+	m.heldReadyCounts[swarmID] = count
 }
 
 // SetLineageEdges replaces the verified lineage edges returned by ListSwarms.
@@ -204,7 +226,14 @@ func (m *MemoryWatchPort) ProbeCalls() []RecordedWatchProbe {
 func (m *MemoryWatchPort) EscalateCalls() []RecordedWatchEscalate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.escalateCalls)
+	out := make([]RecordedWatchEscalate, len(m.escalateCalls))
+	for i, c := range m.escalateCalls {
+		out[i] = RecordedWatchEscalate{
+			SwarmID: c.SwarmID,
+			Request: cloneWatchEscalateRequest(c.Request),
+		}
+	}
+	return out
 }
 
 // ReconnectCalls returns a defensive copy of recorded ReconnectBridge calls.
@@ -285,12 +314,22 @@ func (m *MemoryWatchPort) ListObligations(ctx context.Context, swarmID string) (
 		}
 		return 0
 	})
+	heldReadyCount := 0
+	for _, ob := range obs {
+		if ob.HeldReady {
+			heldReadyCount++
+		}
+	}
+	if override := m.heldReadyCounts[swarmID]; override > heldReadyCount {
+		heldReadyCount = override
+	}
 	return WatchObligationsSnapshot{
-		SwarmID:     sw.SwarmID,
-		Status:      sw.Status,
-		Paused:      sw.Paused,
-		Bridge:      m.bridge,
-		Obligations: obs,
+		SwarmID:        sw.SwarmID,
+		Status:         sw.Status,
+		Paused:         sw.Paused,
+		Bridge:         m.bridge,
+		Obligations:    obs,
+		HeldReadyCount: heldReadyCount,
 	}, nil
 }
 
@@ -412,7 +451,7 @@ func (m *MemoryWatchPort) EscalateSwarm(ctx context.Context, swarmID string, req
 	m.mu.Unlock()
 
 	if hook != nil {
-		if res, handled, err := hook(swarmID, req); handled {
+		if res, handled, err := hook(swarmID, cloneWatchEscalateRequest(req)); handled {
 			return res, err
 		}
 	}
@@ -420,8 +459,18 @@ func (m *MemoryWatchPort) EscalateSwarm(ctx context.Context, swarmID string, req
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	hasGen, gen := derefUint64(req.Generation)
+	hasEpoch, epoch := derefUint64(req.Epoch)
+	hasAttempt, attempt := derefUint64(req.Attempt)
 	if prev, ok := m.escalateEffects[req.EffectKey]; ok {
-		if prev.swarmID != swarmID || prev.reasonCode != req.ReasonCode || prev.parentSwarmID != req.ParentSwarmID {
+		if prev.swarmID != swarmID ||
+			prev.reasonCode != req.ReasonCode ||
+			prev.parentSwarmID != req.ParentSwarmID ||
+			prev.obligationID != req.ObligationID ||
+			prev.watcher != req.Watcher ||
+			prev.hasGen != hasGen || prev.gen != gen ||
+			prev.hasEpoch != hasEpoch || prev.epoch != epoch ||
+			prev.hasAttempt != hasAttempt || prev.attempt != attempt {
 			return WatchEscalateResult{}, NewWatchPortError(http.StatusConflict, "effect_key_conflict",
 				contract.ErrKindConflict, contract.ReasonReceiptMismatch,
 				fmt.Sprintf("escalate effect_key %q reused with conflicting request", req.EffectKey), 0)
@@ -481,11 +530,19 @@ func (m *MemoryWatchPort) EscalateSwarm(ctx context.Context, swarmID string, req
 		swarmID:       swarmID,
 		reasonCode:    req.ReasonCode,
 		parentSwarmID: req.ParentSwarmID,
+		obligationID:  req.ObligationID,
+		watcher:       req.Watcher,
+		hasGen:        hasGen,
+		gen:           gen,
+		hasEpoch:      hasEpoch,
+		epoch:         epoch,
+		hasAttempt:    hasAttempt,
+		attempt:       attempt,
 		result:        res,
 	}
 	m.escalateCalls = append(m.escalateCalls, RecordedWatchEscalate{
 		SwarmID: swarmID,
-		Request: req,
+		Request: cloneWatchEscalateRequest(req),
 	})
 	return res, nil
 }
@@ -582,6 +639,23 @@ func cloneWatchProbeRequest(r WatchProbeRequest) WatchProbeRequest {
 	if r.Epoch != nil {
 		v := *r.Epoch
 		cp.Epoch = &v
+	}
+	return cp
+}
+
+func cloneWatchEscalateRequest(r WatchEscalateRequest) WatchEscalateRequest {
+	cp := r
+	if r.Generation != nil {
+		v := *r.Generation
+		cp.Generation = &v
+	}
+	if r.Epoch != nil {
+		v := *r.Epoch
+		cp.Epoch = &v
+	}
+	if r.Attempt != nil {
+		v := *r.Attempt
+		cp.Attempt = &v
 	}
 	return cp
 }

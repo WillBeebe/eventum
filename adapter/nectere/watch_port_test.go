@@ -905,3 +905,127 @@ func TestMemoryWatchPort_FaultInjectionAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestHTTPWatchPort_EscalateMetadataAndConflictE1_E2(t *testing.T) {
+	ctx := context.Background()
+	mem := nectere.NewMemoryWatchPort(nectere.MemoryWatchPortConfig{})
+	mem.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-e1", Status: "active", Depth: 0})
+	mem.UpsertObligation("swm-e1", nectere.WatchObligation{
+		ObligationID:    testObligationID1,
+		Class:           "task_lease",
+		Generation:      2,
+		Epoch:           3,
+		State:           "running",
+		EligibleWorkers: 1,
+		LeaseActive:     true,
+		MemberWorking:   false,
+		LeasedAtUnix:    1700000000,
+	})
+	mem.UpsertObligation("swm-e1", nectere.WatchObligation{
+		ObligationID:    testObligationID2,
+		Class:           "held_task",
+		Generation:      1,
+		Epoch:           0,
+		State:           "waiting_hold",
+		EligibleWorkers: 0,
+		HeldReady:       true,
+	})
+
+	const token = "sup-e1-token"
+	var lastEscBody []byte
+	inner := nectere.NewWatchPortHandler(mem, token)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/escalate") && r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			lastEscBody = b
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	client, err := nectere.NewHTTPWatchPort(nectere.HTTPWatchPortConfig{
+		BaseURL:     srv.URL,
+		BearerToken: token,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPWatchPort: %v", err)
+	}
+
+	// E2: ListObligations carries held_ready_count and per-obligation lease/held fields.
+	obSnap, err := client.ListObligations(ctx, "swm-e1")
+	if err != nil {
+		t.Fatalf("ListObligations: %v", err)
+	}
+	if obSnap.HeldReadyCount != 1 || len(obSnap.Obligations) != 2 {
+		t.Fatalf("unexpected HeldReadyCount=%d obs=%+v", obSnap.HeldReadyCount, obSnap.Obligations)
+	}
+	var gotLease, gotHeld nectere.WatchObligation
+	for _, ob := range obSnap.Obligations {
+		switch ob.ObligationID {
+		case testObligationID1:
+			gotLease = ob
+		case testObligationID2:
+			gotHeld = ob
+		}
+	}
+	if !gotLease.LeaseActive || gotLease.MemberWorking || gotLease.LeasedAtUnix != 1700000000 {
+		t.Fatalf("unexpected E2 lease fields: %+v", gotLease)
+	}
+	if !gotHeld.HeldReady {
+		t.Fatalf("unexpected E2 held_ready field: %+v", gotHeld)
+	}
+
+	// E1: EscalateSwarm serializes metadata and MemoryWatchPort detects 409 conflicts on differing metadata.
+	escReq := nectere.WatchEscalateRequest{
+		EffectKey:    "eff-e1-1",
+		ReasonCode:   "held_frontier_idle",
+		ObligationID: testObligationID2,
+		Watcher:      "dispatchwatch",
+		Generation:   uint64Ptr(1),
+		Epoch:        uint64Ptr(0),
+		Attempt:      uint64Ptr(1),
+	}
+	escRes, err := client.EscalateSwarm(ctx, "swm-e1", escReq)
+	if err != nil {
+		t.Fatalf("EscalateSwarm: %v", err)
+	}
+	bodyStr := string(lastEscBody)
+	for _, want := range []string{`"obligation_id":"` + testObligationID2 + `"`, `"watcher":"dispatchwatch"`, `"generation":1`, `"epoch":0`, `"attempt":1`} {
+		if !strings.Contains(bodyStr, want) {
+			t.Fatalf("escalate JSON missing %s in %s", want, bodyStr)
+		}
+	}
+	// Exact idempotent replay succeeds.
+	if replayRes, err := client.EscalateSwarm(ctx, "swm-e1", escReq); err != nil || replayRes != escRes {
+		t.Fatalf("expected idempotent replay, got res=%+v err=%v", replayRes, err)
+	}
+	// Differing metadata on same effect_key -> 409 Conflict.
+	conflictVariants := []nectere.WatchEscalateRequest{
+		{EffectKey: "eff-e1-1", ReasonCode: "held_frontier_idle", ObligationID: testObligationID1, Watcher: "dispatchwatch", Generation: uint64Ptr(1), Epoch: uint64Ptr(0), Attempt: uint64Ptr(1)},
+		{EffectKey: "eff-e1-1", ReasonCode: "held_frontier_idle", ObligationID: testObligationID2, Watcher: "supervisor", Generation: uint64Ptr(1), Epoch: uint64Ptr(0), Attempt: uint64Ptr(1)},
+		{EffectKey: "eff-e1-1", ReasonCode: "held_frontier_idle", ObligationID: testObligationID2, Watcher: "dispatchwatch", Generation: uint64Ptr(2), Epoch: uint64Ptr(0), Attempt: uint64Ptr(1)},
+		{EffectKey: "eff-e1-1", ReasonCode: "held_frontier_idle", ObligationID: testObligationID2, Watcher: "dispatchwatch", Generation: uint64Ptr(1), Epoch: uint64Ptr(1), Attempt: uint64Ptr(1)},
+		{EffectKey: "eff-e1-1", ReasonCode: "held_frontier_idle", ObligationID: testObligationID2, Watcher: "dispatchwatch", Generation: uint64Ptr(1), Epoch: uint64Ptr(0), Attempt: uint64Ptr(2)},
+	}
+	for i, variant := range conflictVariants {
+		if _, err := client.EscalateSwarm(ctx, "swm-e1", variant); !nectere.IsWatchConflict(err) {
+			t.Fatalf("variant %d: expected 409 conflict, got %v", i, err)
+		}
+	}
+
+	// E1 validation rejects invalid obligation_id and unknown watcher.
+	if err := (nectere.WatchEscalateRequest{EffectKey: "k", ReasonCode: "r", ObligationID: "not-hex"}).Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+		t.Fatalf("expected invalid obligation_id error, got %v", err)
+	}
+	if err := (nectere.WatchEscalateRequest{EffectKey: "k", ReasonCode: "r", Watcher: "boguswatcher"}).Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+		t.Fatalf("expected invalid watcher error, got %v", err)
+	}
+	// E2 validation rejects negative held_ready_count and leased_at_unix.
+	if err := (nectere.WatchObligationsSnapshot{SwarmID: "s1", Status: "active", HeldReadyCount: -1}).Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+		t.Fatalf("expected negative held_ready_count error, got %v", err)
+	}
+	if err := (nectere.WatchObligation{ObligationID: testObligationID1, Class: "task_lease", State: "running", LeasedAtUnix: -5}).Validate(); !contract.IsKind(err, contract.ErrKindInvalid) {
+		t.Fatalf("expected negative leased_at_unix error, got %v", err)
+	}
+}

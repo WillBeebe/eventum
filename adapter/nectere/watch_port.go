@@ -174,6 +174,10 @@ type WatchObligation struct {
 	AccordCapable        *bool          `json:"accord_capable,omitempty"`
 	EligibleWorkers      int            `json:"eligible_workers"`
 	RejectedReasonCounts map[string]int `json:"rejected_reason_counts,omitempty"`
+	LeaseActive          bool           `json:"lease_active,omitempty"`
+	MemberWorking        bool           `json:"member_working,omitempty"`
+	LeasedAtUnix         int64          `json:"leased_at_unix,omitempty"`
+	HeldReady            bool           `json:"held_ready,omitempty"`
 }
 
 // Validate enforces 64-lower-hex obligation_id, bounded counts, and zero raw prose/secrets.
@@ -200,6 +204,9 @@ func (o WatchObligation) Validate() error {
 	if o.EligibleWorkers < 0 {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "eligible_workers must be >= 0")
 	}
+	if o.LeasedAtUnix < 0 {
+		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "leased_at_unix must be >= 0")
+	}
 	for reason, count := range o.RejectedReasonCounts {
 		if err := validateWatchRequiredCode("rejected_reason_counts.key", reason); err != nil {
 			return err
@@ -214,11 +221,12 @@ func (o WatchObligation) Validate() error {
 
 // WatchObligationsSnapshot is the redacted response payload of GET /api/watch/swarms/{id}/obligations.
 type WatchObligationsSnapshot struct {
-	SwarmID     string            `json:"swarm_id"`
-	Status      string            `json:"status"`
-	Paused      bool              `json:"paused"`
-	Bridge      WatchBridgeStatus `json:"bridge"`
-	Obligations []WatchObligation `json:"obligations"`
+	SwarmID        string            `json:"swarm_id"`
+	Status         string            `json:"status"`
+	Paused         bool              `json:"paused"`
+	Bridge         WatchBridgeStatus `json:"bridge"`
+	Obligations    []WatchObligation `json:"obligations"`
+	HeldReadyCount int               `json:"held_ready_count,omitempty"`
 }
 
 // Validate enforces structural bounds, 64-lower-hex IDs, and redaction on WatchObligationsSnapshot.
@@ -228,6 +236,9 @@ func (s WatchObligationsSnapshot) Validate() error {
 	}
 	if err := validateWatchRequiredCode("status", s.Status); err != nil {
 		return err
+	}
+	if s.HeldReadyCount < 0 {
+		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "held_ready_count must be >= 0")
 	}
 	if err := s.Bridge.Validate(); err != nil {
 		return err
@@ -313,12 +324,28 @@ func (r WatchProbeResult) Validate() error {
 
 // WatchEscalateRequest is the strict request JSON for POST /api/watch/swarms/{id}/escalate.
 type WatchEscalateRequest struct {
-	EffectKey     string `json:"effect_key"`
-	ReasonCode    string `json:"reason_code"`
-	ParentSwarmID string `json:"parent_swarm_id,omitempty"`
+	EffectKey     string  `json:"effect_key"`
+	ReasonCode    string  `json:"reason_code"`
+	ParentSwarmID string  `json:"parent_swarm_id,omitempty"`
+	ObligationID  string  `json:"obligation_id,omitempty"`
+	Watcher       string  `json:"watcher,omitempty"`
+	Generation    *uint64 `json:"generation,omitempty"`
+	Epoch         *uint64 `json:"epoch,omitempty"`
+	Attempt       *uint64 `json:"attempt,omitempty"`
 }
 
-// Validate checks required effect_key, redacted reason_code, and optional parent_swarm_id.
+// IsValidWatchWatcher reports whether watcher is in the canonical WatchPort watcher allowlist.
+func IsValidWatchWatcher(watcher string) bool {
+	switch watcher {
+	case "reviewwatch", "dispatchwatch", "accordwatch", "treewatch", "bridgewatch", "supervisor":
+		return true
+	default:
+		return false
+	}
+}
+
+// Validate checks required effect_key, redacted reason_code, optional parent_swarm_id,
+// and optional escalation metadata (obligation_id, watcher).
 func (r WatchEscalateRequest) Validate() error {
 	if strings.TrimSpace(r.EffectKey) == "" {
 		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "effect_key is required")
@@ -333,6 +360,15 @@ func (r WatchEscalateRequest) Validate() error {
 		if err := validateWatchSwarmIDField("parent_swarm_id", r.ParentSwarmID); err != nil {
 			return err
 		}
+	}
+	if r.ObligationID != "" {
+		if err := ValidateWatchObligationID(r.ObligationID); err != nil {
+			return err
+		}
+	}
+	if r.Watcher != "" && !IsValidWatchWatcher(r.Watcher) {
+		return contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID,
+			fmt.Sprintf("unsupported watcher %q", r.Watcher))
 	}
 	return nil
 }

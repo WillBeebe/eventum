@@ -173,7 +173,7 @@ func countReadyUnleased(obs []nectere.WatchObligation) int {
 		if classifyObligationWatcher(ob) == WatcherBridgeWatch {
 			continue
 		}
-		if isUnleasedWatchState(ob.State) {
+		if !ob.LeaseActive && isUnleasedWatchState(ob.State) {
 			n++
 		}
 	}
@@ -183,14 +183,37 @@ func countReadyUnleased(obs []nectere.WatchObligation) int {
 func countActiveLeases(obs []nectere.WatchObligation) int {
 	n := 0
 	for _, ob := range obs {
-		if classifyObligationWatcher(ob) == WatcherBridgeWatch {
+		if classifyObligationWatcher(ob) == WatcherBridgeWatch || isTerminalWatchState(ob.State) {
 			continue
 		}
-		if strings.EqualFold(ob.State, "running") || strings.EqualFold(ob.State, "active") || strings.EqualFold(ob.State, "leased") {
+		if ob.LeaseActive || strings.EqualFold(ob.State, "running") || strings.EqualFold(ob.State, "active") || strings.EqualFold(ob.State, "leased") {
 			n++
 		}
 	}
 	return n
+}
+
+func (r *Reconciler) resetSyntheticHeldFrontierIfPresent(ctx context.Context, swarmID string, shadow bool, now time.Time) {
+	obID := obligationIDForKey("held_frontier:" + swarmID)
+	prefix := "dw|"
+	if shadow {
+		prefix = "shadow:dw|"
+	}
+	stateKey := prefix + swarmID + "|" + obID
+	var prev dispatchwatch.State
+	found, err := r.store.LoadWatcherState(ctx, stateKey, &prev)
+	if err != nil || !found || prev.Phase == dispatchwatch.PhaseHealthy || prev.Phase == dispatchwatch.PhaseDeadLetter || prev.DeadLettered {
+		return
+	}
+	dec := dispatchwatch.ReduceWithPolicy(prev, dispatchwatch.Input{
+		SwarmID:             swarmID,
+		ObligationID:        obID,
+		Generation:          prev.Generation,
+		Epoch:               prev.Epoch,
+		Now:                 now,
+		CompletedOrTerminal: true,
+	}, r.cfg.DispatchPolicy)
+	_ = r.store.SaveWatcherState(ctx, stateKey, WatcherDispatchWatch, swarmID, dec.NextState, now)
 }
 
 func mapBridgeState(b nectere.WatchBridgeStatus) treewatch.BridgeState {
@@ -337,6 +360,31 @@ func boolToInt(ok bool) int {
 		return 1
 	}
 	return 0
+}
+
+func extractAttemptFromMeta(meta map[string]any) (uint64, bool) {
+	if meta == nil {
+		return 0, false
+	}
+	raw, ok := meta["attempt"]
+	if !ok {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		if v > 0 {
+			return uint64(v), true
+		}
+	case int64:
+		if v > 0 {
+			return uint64(v), true
+		}
+	case uint64:
+		if v > 0 {
+			return v, true
+		}
+	}
+	return 0, false
 }
 
 type suppressedEmissionState struct {

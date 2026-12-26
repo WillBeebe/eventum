@@ -1103,3 +1103,289 @@ func TestReconcilerRateLimitPreservesReviewWatchProbeBudget(t *testing.T) {
 		t.Fatalf("expected reviewwatch probe 1 to dispatch after token refill, got %d", got)
 	}
 }
+
+func TestReconciler_E1_E2_LocalLeaseUnstartedAndHeldFrontierIdle(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "e1_e2.db")
+	t0 := time.Date(2030, 5, 1, 10, 0, 0, 0, time.UTC)
+	clk := testkit.NewFakeClock(t0)
+
+	port := nectere.NewMemoryWatchPort(nectere.MemoryWatchPortConfig{Clock: clk})
+	// Swarm 1: local_lease_unstarted with LeasedAtUnix set to t0.
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-local", Status: "active", Depth: 0})
+	port.UpsertObligation("swm-local", nectere.WatchObligation{
+		ObligationID:    testObDispatch,
+		Class:           "task_lease",
+		Generation:      2,
+		Epoch:           3,
+		State:           "running",
+		LeaseActive:     true,
+		MemberWorking:   false,
+		LeasedAtUnix:    t0.Unix(),
+		EligibleWorkers: 1,
+	})
+
+	// Swarm 2: held_frontier_idle via snapshot HeldReadyCount only (synthesized swarm-level obligation).
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-held-synth", Status: "waiting", Depth: 0})
+	port.SetHeldReadyCount("swm-held-synth", 2)
+
+	// Swarm 3: held_frontier_idle via explicit held_ready obligation.
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-held-explicit", Status: "waiting", Depth: 0})
+	port.UpsertObligation("swm-held-explicit", nectere.WatchObligation{
+		ObligationID:    testObAccordLocal,
+		Class:           "held_task",
+		Generation:      1,
+		Epoch:           4,
+		State:           "waiting_hold",
+		HeldReady:       true,
+		EligibleWorkers: 0,
+	})
+
+	st, err := OpenStore(ctx, dbPath, StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := DefaultConfig()
+	cfg.WatchPort = port
+	cfg.Clock = clk
+	cfg.ShadowMode = false
+	cfg.PerSwarmRatePerMin = 20
+	cfg.GlobalRatePerMin = 50
+	rec, err := NewReconciler(st, cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+
+	// Tick 1 at t0: observing, zero probes/escalates.
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if len(port.ProbeCalls()) != 0 || len(port.EscalateCalls()) != 0 {
+		t.Fatalf("at t0 expected 0 probes/escalates, got probes=%d esc=%d", len(port.ProbeCalls()), len(port.EscalateCalls()))
+	}
+
+	// Advance +45s: local_lease_unstarted fires Probe 1; held swarms still observing (<60s).
+	clk.Advance(45 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick +45s: %v", err)
+	}
+	if got := countProbesForObligation(port.ProbeCalls(), "swm-local", testObDispatch); got != 1 {
+		t.Fatalf("at +45s expected 1 probe on swm-local, got %d", got)
+	}
+	if len(port.EscalateCalls()) != 0 {
+		t.Fatalf("at +45s expected 0 escalates, got %+v", port.EscalateCalls())
+	}
+
+	// Advance +15s (total +60s): BOTH held swarms skip probe and escalate directly with E1 metadata!
+	clk.Advance(15 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick +60s: %v", err)
+	}
+	escs := port.EscalateCalls()
+	if len(escs) != 2 {
+		t.Fatalf("at +60s expected 2 held_frontier_idle escalations, got %+v", escs)
+	}
+	if countProbesForObligation(port.ProbeCalls(), "swm-held-explicit", testObAccordLocal) != 0 {
+		t.Fatalf("held_frontier_idle must skip probe_dispatch")
+	}
+	for _, e := range escs {
+		if e.Request.ReasonCode != string(dispatchwatch.ReasonHeldFrontierIdle) || e.Request.Watcher != string(WatcherDispatchWatch) {
+			t.Fatalf("unexpected held escalation metadata: %+v", e)
+		}
+		if e.Request.Generation == nil || e.Request.Epoch == nil || e.Request.Attempt == nil || *e.Request.Attempt != 1 {
+			t.Fatalf("expected non-nil Generation/Epoch/Attempt=1 on E1 escalation, got %+v", e.Request)
+		}
+		if e.SwarmID == "swm-held-explicit" && e.Request.ObligationID != testObAccordLocal {
+			t.Fatalf("expected explicit obligation_id=%s, got %q", testObAccordLocal, e.Request.ObligationID)
+		}
+		if e.SwarmID == "swm-held-synth" && e.Request.ObligationID != obligationIDForKey("held_frontier:swm-held-synth") {
+			t.Fatalf("unexpected synth obligation_id=%q", e.Request.ObligationID)
+		}
+	}
+
+	// Advance through local_lease_unstarted Probe 2 (+15s -> +75s) and Escalate (+60s -> +135s).
+	clk.Advance(15 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick +75s: %v", err)
+	}
+	clk.Advance(60 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick +135s: %v", err)
+	}
+	var foundLocalEsc bool
+	for _, e := range port.EscalateCalls() {
+		if e.SwarmID == "swm-local" {
+			foundLocalEsc = true
+			if e.Request.ReasonCode != string(dispatchwatch.ReasonLocalLeaseUnstarted) ||
+				e.Request.ObligationID != testObDispatch ||
+				e.Request.Watcher != string(WatcherDispatchWatch) ||
+				e.Request.Generation == nil || *e.Request.Generation != 2 ||
+				e.Request.Epoch == nil || *e.Request.Epoch != 3 ||
+				e.Request.Attempt == nil || *e.Request.Attempt != 3 {
+				t.Fatalf("unexpected E1 metadata on local_lease_unstarted escalate: %+v", e.Request)
+			}
+		}
+	}
+	if !foundLocalEsc {
+		t.Fatalf("expected local_lease_unstarted escalation on swm-local, got %+v", port.EscalateCalls())
+	}
+
+	// Also verify TargetEscalate omits non-hex obligation_id (e.g. ControlSwarmID) end-to-end.
+	tickRes := TickResult{SwarmErrors: make(map[string]string)}
+	dispatched, rateLimited := rec.handleActionEmission(ctx, 99, "swm-local", ControlSwarmID, 0, 0,
+		WatcherSupervisor, "escalate_attention", "supervisor_escalated", "eff-nonhex-esc", TargetEscalate, "",
+		nil, false, false, clk.Now(), &tickRes)
+	if !dispatched || rateLimited {
+		t.Fatalf("expected non-hex escalation to dispatch, got dispatched=%v rateLimited=%v errs=%v", dispatched, rateLimited, tickRes.Errors)
+	}
+	var foundNonHex bool
+	for _, e := range port.EscalateCalls() {
+		if e.Request.ReasonCode == "supervisor_escalated" && e.Request.Watcher == string(WatcherSupervisor) {
+			foundNonHex = true
+			if e.Request.ObligationID != "" {
+				t.Fatalf("expected empty obligation_id for synthetic non-hex key, got %q", e.Request.ObligationID)
+			}
+		}
+	}
+	if !foundNonHex {
+		t.Fatalf("expected synthetic non-hex escalation call to be recorded")
+	}
+}
+
+func TestReconciler_E2_HeldFrontierMixedActiveLeaseAndReset(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "held_mixed.db")
+	t0 := time.Date(2030, 5, 2, 10, 0, 0, 0, time.UTC)
+	clk := testkit.NewFakeClock(t0)
+
+	// Verify countActiveLeases counts LeaseActive OR legacy running/active/leased once per non-terminal row.
+	gotCount := countActiveLeases([]nectere.WatchObligation{
+		{Class: "task_lease", State: "assigned", LeaseActive: true, MemberWorking: true},
+		{Class: "task_lease", State: "running", LeaseActive: true, MemberWorking: true},
+		{Class: "task_lease", State: "active"},
+		{Class: "task_lease", State: "completed", LeaseActive: true},
+		{Class: "task_lease", State: "waiting_hold", HeldReady: true},
+	})
+	if gotCount != 3 {
+		t.Fatalf("countActiveLeases = %d, want 3", gotCount)
+	}
+
+	port := nectere.NewMemoryWatchPort(nectere.MemoryWatchPortConfig{Clock: clk})
+
+	// Swarm A (synthetic held): HeldReadyCount=1 with active non-legacy-state lease (State=assigned, LeaseActive=true, MemberWorking=true).
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-mixed-synth", Status: "active", Depth: 0})
+	port.SetHeldReadyCount("swm-mixed-synth", 1)
+	port.UpsertObligation("swm-mixed-synth", nectere.WatchObligation{
+		ObligationID:    testObDispatch,
+		Class:           "task_lease",
+		Generation:      1,
+		Epoch:           1,
+		State:           "assigned",
+		LeaseActive:     true,
+		MemberWorking:   true,
+		EligibleWorkers: 1,
+	})
+
+	// Swarm B (explicit held): waiting_hold HeldReady=true alongside active State=assigned lease.
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-mixed-explicit", Status: "active", Depth: 0})
+	port.UpsertObligation("swm-mixed-explicit", nectere.WatchObligation{
+		ObligationID:    testObAccord,
+		Class:           "task_lease",
+		Generation:      1,
+		Epoch:           1,
+		State:           "assigned",
+		LeaseActive:     true,
+		MemberWorking:   true,
+		EligibleWorkers: 1,
+	})
+	port.UpsertObligation("swm-mixed-explicit", nectere.WatchObligation{
+		ObligationID:    testObAccordLocal,
+		Class:           "held_task",
+		Generation:      1,
+		Epoch:           1,
+		State:           "waiting_hold",
+		HeldReady:       true,
+		EligibleWorkers: 0,
+	})
+
+	// Swarm C (synthetic transient clear): HeldReadyCount=1 at t0, cleared to 0 at +30s, returns to 1 at +70s.
+	port.UpsertSwarm(nectere.WatchSwarmSummary{SwarmID: "swm-held-reset", Status: "waiting", Depth: 0})
+	port.SetHeldReadyCount("swm-held-reset", 1)
+
+	st, err := OpenStore(ctx, dbPath, StoreOptions{Clock: clk, ShadowMode: false, ApplyShadowOnStartup: true})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := DefaultConfig()
+	cfg.WatchPort = port
+	cfg.Clock = clk
+	cfg.ShadowMode = false
+	cfg.PerSwarmRatePerMin = 20
+	cfg.GlobalRatePerMin = 50
+	rec, err := NewReconciler(st, cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+
+	// T=0: observe all three swarms.
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=0: %v", err)
+	}
+
+	// T=+30s: clear HeldReadyCount on Swarm C so its timer must reset.
+	clk.Advance(30 * time.Second)
+	port.SetHeldReadyCount("swm-held-reset", 0)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=30s: %v", err)
+	}
+
+	// T=+60s: NO held escalation on any swarm (A & B have active LeaseActive=true work; C cleared).
+	clk.Advance(30 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=60s: %v", err)
+	}
+	if len(port.EscalateCalls()) != 0 {
+		t.Fatalf("at T=60s expected 0 escalations while work is active, got %+v", port.EscalateCalls())
+	}
+
+	// T=+70s: Swarm C becomes held again; must wait a fresh 60s (until T=130s).
+	// Also complete the active leases on Swarm A & B at T=70s; they must wait a fresh 60s (until T=130s).
+	clk.Advance(10 * time.Second)
+	port.SetHeldReadyCount("swm-held-reset", 1)
+	port.UpsertObligation("swm-mixed-synth", nectere.WatchObligation{
+		ObligationID: testObDispatch, Class: "task_lease", Generation: 1, Epoch: 1, State: "completed", EligibleWorkers: 1,
+	})
+	port.UpsertObligation("swm-mixed-explicit", nectere.WatchObligation{
+		ObligationID: testObAccord, Class: "task_lease", Generation: 1, Epoch: 1, State: "completed", EligibleWorkers: 1,
+	})
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=70s: %v", err)
+	}
+	if len(port.EscalateCalls()) != 0 {
+		t.Fatalf("at T=70s expected 0 immediate escalations after becoming idle/re-held, got %+v", port.EscalateCalls())
+	}
+
+	// T=+129s (59s idle): still 0 escalations.
+	clk.Advance(59 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=129s: %v", err)
+	}
+	if len(port.EscalateCalls()) != 0 {
+		t.Fatalf("at T=129s expected 0 escalations (59s idle), got %+v", port.EscalateCalls())
+	}
+
+	// T=+130s (60s idle): all 3 swarms escalate held_frontier_idle once each.
+	clk.Advance(1 * time.Second)
+	if _, err := rec.Tick(ctx); err != nil {
+		t.Fatalf("tick T=130s: %v", err)
+	}
+	if got := len(port.EscalateCalls()); got != 3 {
+		t.Fatalf("at T=130s expected 3 held_frontier_idle escalations, got %d (%+v)", got, port.EscalateCalls())
+	}
+}

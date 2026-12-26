@@ -31,6 +31,14 @@ scenario dispatch_watch_core_checks
     assert paused_immediate threshold_satisfied("dispatch_paused", 0) == true
     assert remote_grace_29s threshold_satisfied("remote_lease_orphaned", 29) == false
     assert remote_grace_30s threshold_satisfied("remote_lease_orphaned", 30) == true
+    assert local_lease_44s threshold_satisfied("local_lease_unstarted", 44) == false
+    assert local_lease_45s threshold_satisfied("local_lease_unstarted", 45) == true
+    assert held_idle_59s threshold_satisfied("held_frontier_idle", 59) == false
+    assert held_idle_60s threshold_satisfied("held_frontier_idle", 60) == true
+    assert held_skips_probe skips_probe("held_frontier_idle") == true
+    assert local_does_not_skip_probe skips_probe("local_lease_unstarted") == false
+    assert valid_reason_local is_valid_reason("local_lease_unstarted") == true
+    assert valid_reason_held is_valid_reason("held_frontier_idle") == true
     assert backoff_attempt_1 backoff_seconds(30, 1) == 30
     assert backoff_attempt_2 backoff_seconds(30, 2) == 60
     assert backoff_attempt_3 backoff_seconds(30, 3) == 120

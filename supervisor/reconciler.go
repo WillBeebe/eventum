@@ -39,13 +39,15 @@ type rwEmittedAction struct {
 }
 
 type observedConditionState struct {
-	Generation uint64 `json:"generation"`
-	Epoch      uint64 `json:"epoch"`
-	State      string `json:"state"`
-	FirstSeen  int64  `json:"first_seen"`
-	LastSeen   int64  `json:"last_seen"`
-	ChangedAt  int64  `json:"changed_at"`
-	BoardSeq   uint64 `json:"board_seq"`
+	Generation  uint64 `json:"generation"`
+	Epoch       uint64 `json:"epoch"`
+	State       string `json:"state"`
+	HeldReady   bool   `json:"held_ready,omitempty"`
+	LeaseActive bool   `json:"lease_active,omitempty"`
+	FirstSeen   int64  `json:"first_seen"`
+	LastSeen    int64  `json:"last_seen"`
+	ChangedAt   int64  `json:"changed_at"`
+	BoardSeq    uint64 `json:"board_seq"`
 }
 
 type bridgeOutcomeTrack struct {
@@ -230,8 +232,11 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 		readyFrontierCount := countReadyUnleased(obSnap.Obligations)
 		activeLeasesCount := countActiveLeases(obSnap.Obligations)
 
-		var hasUnresolvedAttention, hasDeadLetter bool
+		var hasUnresolvedAttention, hasDeadLetter, hasHeldObligation bool
 		var openObsCount int
+
+		swVerified := sw
+		swVerified.ParentSwarmID = verifiedParentSwarm(sw.SwarmID, sw.ParentSwarmID, swSnap.LineageEdges)
 
 		for _, ob := range obSnap.Obligations {
 			res.ObligationsChecked++
@@ -266,16 +271,40 @@ func (r *Reconciler) Tick(ctx context.Context) (TickResult, error) {
 				continue
 			}
 
-			swVerified := sw
-			swVerified.ParentSwarmID = verifiedParentSwarm(sw.SwarmID, sw.ParentSwarmID, swSnap.LineageEdges)
 			switch watcherKind {
 			case WatcherReviewWatch:
 				r.reconcileReviewObligation(ctx, tickNum, swVerified, obSnap, ob, obsTrack, shadow, paused, now, &res)
 			case WatcherAccordWatch:
 				r.reconcileAccordObligation(ctx, tickNum, swVerified, ob, obsTrack, shadow, paused, now, &res)
 			default:
+				if ob.HeldReady {
+					hasHeldObligation = true
+				}
 				r.reconcileDispatchObligation(ctx, tickNum, swVerified, obSnap, ob, obsTrack, readyFrontierCount, activeLeasesCount, shadow, paused, now, &res)
 			}
+		}
+
+		if obSnap.HeldReadyCount > 0 && !hasHeldObligation {
+			synthOb := nectere.WatchObligation{
+				ObligationID: obligationIDForKey("held_frontier:" + sw.SwarmID),
+				Class:        "held_frontier",
+				State:        "waiting_hold",
+				HeldReady:    true,
+			}
+			res.ObligationsChecked++
+			openObsCount++
+			if latched, _ := r.store.IsDeadLetterLatched(ctx, sw.SwarmID, synthOb.ObligationID, synthOb.Generation, synthOb.Epoch); latched {
+				hasDeadLetter = true
+			}
+			obsTrack, trackErr := r.updateObservedCondition(ctx, sw.SwarmID, synthOb, now)
+			if trackErr != nil {
+				res.SwarmErrors[sw.SwarmID] = trackErr.Error()
+				res.Errors = append(res.Errors, fmt.Sprintf("%s/%s: %v", sw.SwarmID, synthOb.ObligationID, trackErr))
+			} else {
+				r.reconcileDispatchObligation(ctx, tickNum, swVerified, obSnap, synthOb, obsTrack, readyFrontierCount, activeLeasesCount, shadow, paused, now, &res)
+			}
+		} else {
+			r.resetSyntheticHeldFrontierIfPresent(ctx, sw.SwarmID, shadow, now)
 		}
 
 		if sw.Depth >= 1 {
@@ -432,11 +461,26 @@ func (r *Reconciler) reconcileDispatchObligation(
 		return
 	}
 
+	unleased := !ob.LeaseActive && isUnleasedWatchState(ob.State)
 	activeLeases := activeLeasesCount
-	if ob.Orphaned || isUnleasedWatchState(ob.State) {
+	if ob.Orphaned || unleased {
 		activeLeases = 0
-	} else if activeLeases == 0 && strings.EqualFold(ob.State, "running") {
+	} else if activeLeases == 0 && !isTerminalWatchState(ob.State) && (strings.EqualFold(ob.State, "running") || ob.LeaseActive) {
 		activeLeases = 1
+	}
+
+	var heldReadyCount int
+	if ob.HeldReady {
+		heldReadyCount = max(obSnap.HeldReadyCount, 1)
+	}
+	var leasedAt time.Time
+	if ob.LeasedAtUnix > 0 {
+		leasedAt = time.Unix(ob.LeasedAtUnix, 0).UTC()
+	}
+	observedAt := time.Unix(obsTrack.ChangedAt, 0).UTC()
+	if ob.HeldReady && !ob.Orphaned && !ob.LeaseActive {
+		// Idle timer for held_frontier_idle starts when the frontier becomes idle, not when the task entered waiting_hold.
+		observedAt = now
 	}
 
 	in := dispatchwatch.Input{
@@ -445,14 +489,18 @@ func (r *Reconciler) reconcileDispatchObligation(
 		Generation:          ob.Generation,
 		Epoch:               ob.Epoch,
 		Now:                 now,
-		CompletedOrTerminal: isTerminalWatchState(ob.State) || ob.SafetyHold,
+		CompletedOrTerminal: isTerminalWatchState(ob.State) || ob.SafetyHold || (strings.EqualFold(ob.State, "waiting_hold") && !ob.HeldReady),
 		TagMismatch:         ob.TagMismatch,
 		EligibleWorkers:     ob.EligibleWorkers,
 		DispatcherPaused:    obSnap.Paused,
-		ReadyFrontierCount:  max(readyFrontierCount, boolToInt(isUnleasedWatchState(ob.State))),
+		ReadyFrontierCount:  max(readyFrontierCount, boolToInt(unleased)),
 		ActiveLeases:        activeLeases,
+		HeldReadyCount:      heldReadyCount,
+		LeaseActive:         ob.LeaseActive,
+		MemberWorking:       ob.MemberWorking,
+		LeasedAt:            leasedAt,
 		RemoteComlinkLease:  ob.Transport == "remote_comlink" || ob.Orphaned,
-		ConditionObservedAt: time.Unix(obsTrack.ChangedAt, 0).UTC(),
+		ConditionObservedAt: observedAt,
 	}
 	if ob.Orphaned {
 		in.ReconnectedAt = time.Unix(obsTrack.ChangedAt, 0).UTC()
@@ -1197,11 +1245,22 @@ func (r *Reconciler) handleActionEmission(
 		if rc == "" {
 			rc = "supervisor_escalated"
 		}
-		_, callErr = r.cfg.WatchPort.EscalateSwarm(ctx, swarmID, nectere.WatchEscalateRequest{
+		escReq := nectere.WatchEscalateRequest{
 			EffectKey:     wireEffectKey,
 			ReasonCode:    rc,
 			ParentSwarmID: parentSwarmID,
-		})
+			Watcher:       string(rec.Watcher),
+		}
+		if isLowerHex64(rec.ObligationID) {
+			escReq.ObligationID = rec.ObligationID
+		}
+		gCopy, eCopy := rec.Generation, rec.Epoch
+		escReq.Generation = &gCopy
+		escReq.Epoch = &eCopy
+		if att, ok := extractAttemptFromMeta(meta); ok && att > 0 {
+			escReq.Attempt = &att
+		}
+		_, callErr = r.cfg.WatchPort.EscalateSwarm(ctx, swarmID, escReq)
 	default:
 		callErr = contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "unsupported outbox target kind")
 	}
@@ -1329,14 +1388,17 @@ func (r *Reconciler) updateObservedCondition(ctx context.Context, swarmID string
 		return observedConditionState{}, err
 	}
 	nowUnix := now.Unix()
-	if !found || prev.Generation != ob.Generation || prev.Epoch != ob.Epoch || prev.State != ob.State {
+	if !found || prev.Generation != ob.Generation || prev.Epoch != ob.Epoch || prev.State != ob.State ||
+		prev.HeldReady != ob.HeldReady || prev.LeaseActive != ob.LeaseActive {
 		next := observedConditionState{
-			Generation: ob.Generation,
-			Epoch:      ob.Epoch,
-			State:      ob.State,
-			FirstSeen:  nowUnix,
-			LastSeen:   nowUnix,
-			ChangedAt:  nowUnix,
+			Generation:  ob.Generation,
+			Epoch:       ob.Epoch,
+			State:       ob.State,
+			HeldReady:   ob.HeldReady,
+			LeaseActive: ob.LeaseActive,
+			FirstSeen:   nowUnix,
+			LastSeen:    nowUnix,
+			ChangedAt:   nowUnix,
 		}
 		if err := r.store.SaveWatcherState(ctx, key, WatcherSupervisor, swarmID, next, now); err != nil {
 			return observedConditionState{}, err

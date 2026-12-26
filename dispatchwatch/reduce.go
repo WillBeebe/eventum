@@ -147,7 +147,8 @@ func ReduceWithPolicy(state State, input Input, policy Policy) Decision {
 	//   Attempt 2: probe_dispatch (probe 2/2) -> backoff BaseBackoff * Mult
 	//   Attempt 3: escalate_attention         -> backoff BaseBackoff * Mult^2
 	//   Terminal : dead_letter_latch          -> latched for (generation, epoch)
-	if next.ProbeCount < MaxProbeAttempts && next.AttemptCount < MaxTotalAttempts {
+	// Reasons where skipsProbe(reason) is true bypass probe_dispatch and go straight to escalate_attention.
+	if !skipsProbe(reason) && next.ProbeCount < MaxProbeAttempts && next.AttemptCount < MaxTotalAttempts {
 		next.ProbeCount++
 		next.AttemptCount++
 		attempt := next.AttemptCount
@@ -257,8 +258,10 @@ func isNewerCAS(inGen, inEpoch, curGen, curEpoch uint64) bool {
 // classifyCondition maps structured Input signals to a canonical Reason with
 // deterministic precedence:
 //  1. remote_lease_orphaned
-//  2. dispatch_paused
-//  3. dispatch_unmatchable
+//  2. local_lease_unstarted
+//  3. dispatch_paused
+//  4. held_frontier_idle
+//  5. dispatch_unmatchable
 func classifyCondition(in Input) Reason {
 	if in.CompletedOrTerminal {
 		return ReasonNone
@@ -268,9 +271,17 @@ func classifyCondition(in Input) Reason {
 		(in.LastHeartbeatAt.IsZero() || !in.LastHeartbeatAt.After(in.ReconnectedAt)) {
 		return ReasonRemoteLeaseOrphaned
 	}
+	// (d) Local lease assigned without worker starting progress.
+	if !in.RemoteComlinkLease && in.LeaseActive && !in.MemberWorking {
+		return ReasonLocalLeaseUnstarted
+	}
 	// (b) Paused dispatcher with idle ready frontier.
 	if in.DispatcherPaused && in.ReadyFrontierCount > 0 && in.ActiveLeases == 0 {
 		return ReasonDispatchPaused
+	}
+	// (e) Frontier idle with ready held tasks waiting on release.
+	if in.ActiveLeases == 0 && in.ReadyFrontierCount == 0 && in.HeldReadyCount > 0 {
+		return ReasonHeldFrontierIdle
 	}
 	// (a) tag_mismatch / eligible_workers == 0 while unleased.
 	if in.ActiveLeases == 0 && (in.TagMismatch || in.EligibleWorkers <= 0) {
@@ -282,6 +293,9 @@ func classifyCondition(in Input) Reason {
 func resolveConditionStart(state State, input Input, reason Reason) time.Time {
 	if reason == ReasonRemoteLeaseOrphaned && !input.ReconnectedAt.IsZero() {
 		return input.ReconnectedAt
+	}
+	if reason == ReasonLocalLeaseUnstarted && !input.LeasedAt.IsZero() {
+		return input.LeasedAt
 	}
 	if !state.ConditionSince.IsZero() && state.ActiveReason == reason {
 		return state.ConditionSince
@@ -300,9 +314,17 @@ func thresholdForReason(reason Reason, pol Policy) time.Duration {
 		return pol.PausedThreshold
 	case ReasonRemoteLeaseOrphaned:
 		return pol.ReconnectHeartbeatGrace
+	case ReasonLocalLeaseUnstarted:
+		return pol.LocalLeaseUnstartedThreshold
+	case ReasonHeldFrontierIdle:
+		return pol.HeldFrontierIdleThreshold
 	default:
 		return 0
 	}
+}
+
+func skipsProbe(reason Reason) bool {
+	return reason == ReasonHeldFrontierIdle
 }
 
 func requiresStrictGreater(reason Reason) bool {

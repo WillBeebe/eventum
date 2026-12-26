@@ -16,6 +16,9 @@ export record ConditionInput
     dispatcher_paused: Bool
     ready_frontier_count: Int64
     active_leases: Int64
+    held_ready_count: Int64
+    lease_active: Bool
+    member_working: Bool
     remote_comlink_lease: Bool
     has_reconnected: Bool
     heartbeat_after_reconnect: Bool
@@ -40,7 +43,7 @@ export decision is_valid_action(a: Utf8<0, 32>) -> Bool
 end
 
 export decision is_valid_reason(r: Utf8<0, 32>) -> Bool
-    str_eq(r, "") || str_eq(r, "dispatch_unmatchable") || str_eq(r, "dispatch_paused") || str_eq(r, "remote_lease_orphaned")
+    str_eq(r, "") || str_eq(r, "dispatch_unmatchable") || str_eq(r, "dispatch_paused") || str_eq(r, "remote_lease_orphaned") || str_eq(r, "local_lease_unstarted") || str_eq(r, "held_frontier_idle")
 end
 
 export decision can_transition_phase(from_p: Utf8<0, 32>, to_p: Utf8<0, 32>) -> Bool
@@ -83,13 +86,21 @@ export decision classify_condition(inp: ConditionInput) -> Utf8<0, 32>
         if inp.remote_comlink_lease && inp.has_reconnected && !inp.heartbeat_after_reconnect then
             "remote_lease_orphaned"
         else
-            if inp.dispatcher_paused && inp.ready_frontier_count > 0 && inp.active_leases == 0 then
-                "dispatch_paused"
+            if !inp.remote_comlink_lease && inp.lease_active && !inp.member_working then
+                "local_lease_unstarted"
             else
-                if inp.active_leases == 0 && (inp.tag_mismatch || inp.eligible_workers <= 0) then
-                    "dispatch_unmatchable"
+                if inp.dispatcher_paused && inp.ready_frontier_count > 0 && inp.active_leases == 0 then
+                    "dispatch_paused"
                 else
-                    ""
+                    if inp.active_leases == 0 && inp.ready_frontier_count == 0 && inp.held_ready_count > 0 then
+                        "held_frontier_idle"
+                    else
+                        if inp.active_leases == 0 && (inp.tag_mismatch || inp.eligible_workers <= 0) then
+                            "dispatch_unmatchable"
+                        else
+                            ""
+                        end
+                    end
                 end
             end
         end
@@ -106,10 +117,22 @@ export decision threshold_satisfied(reason: Utf8<0, 32>, elapsed_secs: Int64) ->
             if str_eq(reason, "remote_lease_orphaned") then
                 elapsed_secs >= 30
             else
-                false
+                if str_eq(reason, "local_lease_unstarted") then
+                    elapsed_secs >= 45
+                else
+                    if str_eq(reason, "held_frontier_idle") then
+                        elapsed_secs >= 60
+                    else
+                        false
+                    end
+                end
             end
         end
     end
+end
+
+export decision skips_probe(reason: Utf8<0, 32>) -> Bool
+    str_eq(reason, "held_frontier_idle")
 end
 
 export decision backoff_seconds(base_secs: Int64, attempt: Int64) -> Int64
@@ -178,7 +201,7 @@ export decision reduce_step(
                         fenced: false
                     }
                 else
-                    if probe_count < 2 && attempt_count < 3 then
+                    if !skips_probe(reason) && probe_count < 2 && attempt_count < 3 then
                         let next_attempt: Int64 = attempt_count + 1
                         StepDecision {
                             action: "probe_dispatch",
