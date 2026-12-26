@@ -290,8 +290,20 @@ func (s *SQLiteStore) SchemaInfo(ctx context.Context) (contract.SchemaInfo, erro
 // Conflicting content under the same (namespace,source,id) writes an audit
 // record and returns ErrKindConflict / ReasonEventConflict (C01).
 func (s *SQLiteStore) AppendEvent(ctx context.Context, ev contract.Event, principal string, policyDigest contract.Digest, lineage contract.EventLineage, internal bool, recordedAt time.Time) (contract.JournalRecord, bool, error) {
+	return s.AppendEventWithRuntimeTx(ctx, ev, principal, policyDigest, lineage, internal, recordedAt, nil)
+}
+
+type preparedEvent struct {
+	evKey        contract.Key
+	contentDig   contract.Digest
+	envBytes     []byte
+	lineageBytes []byte
+	recordedAt   time.Time
+}
+
+func (s *SQLiteStore) prepareEventForAppend(ev contract.Event, lineage contract.EventLineage, recordedAt time.Time) (preparedEvent, error) {
 	if err := contract.ValidateEvent(ev); err != nil {
-		return contract.JournalRecord{}, false, err
+		return preparedEvent{}, err
 	}
 	if recordedAt.IsZero() {
 		recordedAt = s.clock.Now().UTC()
@@ -300,131 +312,127 @@ func (s *SQLiteStore) AppendEvent(ctx context.Context, ev contract.Event, princi
 	}
 	evKey, err := contract.EventKey(ev.Namespace, ev.Source, ev.ID)
 	if err != nil {
-		return contract.JournalRecord{}, false, err
+		return preparedEvent{}, err
 	}
 	contentDig, err := contract.EventContentDigest(ev)
 	if err != nil {
-		return contract.JournalRecord{}, false, err
+		return preparedEvent{}, err
 	}
 	envBytes, err := contract.CanonicalizeValue(ev)
 	if err != nil {
-		return contract.JournalRecord{}, false, err
+		return preparedEvent{}, err
 	}
 	lineageBytes, err := json.Marshal(lineage)
 	if err != nil {
-		return contract.JournalRecord{}, false, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidJSON, "marshal event lineage", err)
+		return preparedEvent{}, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidJSON, "marshal event lineage", err)
 	}
+	return preparedEvent{
+		evKey:        evKey,
+		contentDig:   contentDig,
+		envBytes:     envBytes,
+		lineageBytes: lineageBytes,
+		recordedAt:   recordedAt,
+	}, nil
+}
 
+func scanJournalRow(r rowScanner) (contract.JournalRecord, error) {
 	var rec contract.JournalRecord
-	var dup bool
-	var conflictErr error
+	var envJSON, linJSON, recAtStr string
+	var intFlag int
+	if err := r.Scan(&rec.Seq, &rec.Kind, &rec.EventKey, &rec.ContentDigest,
+		&envJSON, &recAtStr, &rec.Principal, &rec.PolicyDigest, &linJSON, &intFlag); err != nil {
+		return contract.JournalRecord{}, err
+	}
+	parsedEv, derr := contract.DecodeEvent([]byte(envJSON))
+	if derr != nil {
+		return contract.JournalRecord{}, derr
+	}
+	rec.Event = parsedEv
+	if t, terr := contract.ParseUTC(recAtStr); terr == nil {
+		rec.RecordedAt = t
+	}
+	_ = json.Unmarshal([]byte(linJSON), &rec.Lineage)
+	rec.Internal = intFlag != 0
+	return rec, nil
+}
 
-	err = s.withWriteTx(ctx, func(conn *sql.Conn) error {
-		// Check existing identity FIRST so idempotent redeliveries and conflict
-		// audits work even when the journal is at or above MaxJournalBytes (C01, C14).
-		var existing contract.JournalRecord
-		var envJSON, linJSON, recAtStr string
-		var intFlag int
-		row := conn.QueryRowContext(ctx, `
-			SELECT seq, kind, event_key, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal
-			FROM journal WHERE event_key = ?`, string(evKey))
-		scanErr := row.Scan(&existing.Seq, &existing.Kind, &existing.EventKey, &existing.ContentDigest,
-			&envJSON, &recAtStr, &existing.Principal, &existing.PolicyDigest, &linJSON, &intFlag)
-		if scanErr == nil {
-			if existing.ContentDigest == contentDig {
-				parsedEv, derr := contract.DecodeEvent([]byte(envJSON))
-				if derr != nil {
-					return derr
-				}
-				existing.Event = parsedEv
-				if t, terr := contract.ParseUTC(recAtStr); terr == nil {
-					existing.RecordedAt = t
-				}
-				_ = json.Unmarshal([]byte(linJSON), &existing.Lineage)
-				existing.Internal = intFlag != 0
-				rec = existing
-				dup = true
-				return nil
-			}
-			// Same (namespace,source,id) with different content: commit durable
-			// audit record (without raw secret payload) and return conflict error.
-			if _, aerr := conn.ExecContext(ctx, `
-				INSERT INTO audit(namespace, principal, action, subject_key, reason, detail, recorded_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?)`,
-				ev.Namespace, principal, "event_conflict", string(evKey),
-				string(contract.ReasonEventConflict), "conflicting content digest for existing event identity",
-				formatStoreUTC(recordedAt),
-			); aerr != nil {
-				return mapSQLiteError(aerr, "insert conflict audit")
-			}
-			conflictErr = contract.NewError(contract.ErrKindConflict, contract.ReasonEventConflict,
-				fmt.Sprintf("conflicting event content for (%s, %s, %s)", ev.Namespace, ev.Source, ev.ID))
-			return nil
+func (s *SQLiteStore) appendEventTx(ctx context.Context, conn *sql.Conn, ev contract.Event, prep preparedEvent, principal string, policyDigest contract.Digest, lineage contract.EventLineage, internal bool) (contract.JournalRecord, bool, error, error) {
+	// Check existing identity FIRST so idempotent redeliveries and conflict
+	// audits work even when the journal is at or above MaxJournalBytes (C01, C14).
+	row := conn.QueryRowContext(ctx, `
+		SELECT seq, kind, event_key, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal
+		FROM journal WHERE event_key = ?`, string(prep.evKey))
+	existing, scanErr := scanJournalRow(row)
+	if scanErr == nil {
+		if existing.ContentDigest == prep.contentDig {
+			return existing, true, nil, nil
 		}
-		if !errors.Is(scanErr, sql.ErrNoRows) {
-			return mapSQLiteError(scanErr, "lookup existing event")
+		// Same (namespace,source,id) with different content: commit durable
+		// audit record (without raw secret payload) and return conflict error.
+		if _, aerr := conn.ExecContext(ctx, `
+			INSERT INTO audit(namespace, principal, action, subject_key, reason, detail, recorded_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`,
+			ev.Namespace, principal, "event_conflict", string(prep.evKey),
+			string(contract.ReasonEventConflict), "conflicting content digest for existing event identity",
+			formatStoreUTC(prep.recordedAt),
+		); aerr != nil {
+			return contract.JournalRecord{}, false, nil, mapSQLiteError(aerr, "insert conflict audit")
 		}
+		conflictErr := contract.NewError(contract.ErrKindConflict, contract.ReasonEventConflict,
+			fmt.Sprintf("conflicting event content for (%s, %s, %s)", ev.Namespace, ev.Source, ev.ID))
+		return contract.JournalRecord{}, false, conflictErr, nil
+	}
+	if !errors.Is(scanErr, sql.ErrNoRows) {
+		return contract.JournalRecord{}, false, nil, mapSQLiteError(scanErr, "lookup existing event")
+	}
 
-		// Enforce MaxJournalBytes only on genuinely NEW external ingress,
-		// preserving headroom for internal completions and shutdown (C14).
-		if !internal && s.maxJournalBytes > 0 {
-			var curBytes int64
-			if err := conn.QueryRowContext(ctx, `SELECT COALESCE(SUM(LENGTH(envelope_json)), 0) FROM journal`).Scan(&curBytes); err != nil {
-				return mapSQLiteError(err, "check journal size")
-			}
-			if curBytes+int64(len(envBytes)) > s.maxJournalBytes {
-				return contract.NewError(contract.ErrKindTransient, contract.ReasonOverloaded, "journal byte limit exceeded; rejecting external ingress")
-			}
+	// Enforce MaxJournalBytes only on genuinely NEW external ingress,
+	// preserving headroom for internal completions and shutdown (C14).
+	if !internal && s.maxJournalBytes > 0 {
+		var curBytes int64
+		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(SUM(LENGTH(envelope_json)), 0) FROM journal`).Scan(&curBytes); err != nil {
+			return contract.JournalRecord{}, false, nil, mapSQLiteError(err, "check journal size")
 		}
+		if curBytes+int64(len(prep.envBytes)) > s.maxJournalBytes {
+			return contract.JournalRecord{}, false, nil, contract.NewError(contract.ErrKindTransient, contract.ReasonOverloaded, "journal byte limit exceeded; rejecting external ingress")
+		}
+	}
 
-		if err := s.fireFaultLocked(ctx, contract.FaultBeforeAppend); err != nil {
-			return err
-		}
+	if err := s.fireFaultLocked(ctx, contract.FaultBeforeAppend); err != nil {
+		return contract.JournalRecord{}, false, nil, err
+	}
 
-		intVal := 0
-		if internal {
-			intVal = 1
-		}
-		res, err := conn.ExecContext(ctx, `
-			INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			string(contract.JournalFact), string(evKey), ev.Namespace, ev.Source, ev.ID, ev.Type,
-			string(contentDig), string(envBytes), formatStoreUTC(recordedAt),
-			principal, string(policyDigest), string(lineageBytes), intVal,
-		)
-		if err != nil {
-			return mapSQLiteError(err, "insert journal event")
-		}
-		seq, err := res.LastInsertId()
-		if err != nil {
-			return mapSQLiteError(err, "journal last insert id")
-		}
-		rec = contract.JournalRecord{
-			Seq:           uint64(seq),
-			Kind:          contract.JournalFact,
-			EventKey:      evKey,
-			ContentDigest: contentDig,
-			Event:         ev,
-			RecordedAt:    recordedAt,
-			Principal:     principal,
-			PolicyDigest:  policyDigest,
-			Lineage:       lineage,
-			Internal:      internal,
-		}
-		return nil
-	})
+	intVal := 0
+	if internal {
+		intVal = 1
+	}
+	res, err := conn.ExecContext(ctx, `
+		INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(contract.JournalFact), string(prep.evKey), ev.Namespace, ev.Source, ev.ID, ev.Type,
+		string(prep.contentDig), string(prep.envBytes), formatStoreUTC(prep.recordedAt),
+		principal, string(policyDigest), string(prep.lineageBytes), intVal,
+	)
 	if err != nil {
-		return contract.JournalRecord{}, false, err
+		return contract.JournalRecord{}, false, nil, mapSQLiteError(err, "insert journal event")
 	}
-	if conflictErr != nil {
-		return contract.JournalRecord{}, false, conflictErr
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return contract.JournalRecord{}, false, nil, mapSQLiteError(err, "journal last insert id")
 	}
-	if !dup {
-		if err := s.fireFault(ctx, contract.FaultAfterAppend); err != nil {
-			return rec, false, err
-		}
+	rec := contract.JournalRecord{
+		Seq:           uint64(seq),
+		Kind:          contract.JournalFact,
+		EventKey:      prep.evKey,
+		ContentDigest: prep.contentDig,
+		Event:         ev,
+		RecordedAt:    prep.recordedAt,
+		Principal:     principal,
+		PolicyDigest:  policyDigest,
+		Lineage:       lineage,
+		Internal:      internal,
 	}
-	return rec, dup, nil
+	return rec, false, nil, nil
 }
 
 // ReadJournal implements contract.JournalPort.ReadJournal.

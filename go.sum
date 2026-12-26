@@ -1,7 +1,9 @@
-github.com/WillBeebe/mater v0.3.0 h1:l5nkQiLXRKVsSQ7S2W9cTmF7O0sS2DOwR8TKq5BX5Tk=
-github.com/WillBeebe/mater v0.3.0/go.mod h1:WunKY2clP0Gg+21lRbF5ikLtvwl4oBdN3toZSYBQ1Vs=
+github.com/WillBeebe/mater v0.4.0 h1:vwFqG4OX9UJohhbmYqNtPULScoSnBehb1xURxqtttSM=
+github.com/WillBeebe/mater v0.4.0/go.mod h1:7KIPTtOAQWPzAtQFQSeh2UUhLZqKW0ByboOUu28Ondo=
 github.com/WillBeebe/nexum/v3 v3.10.0 h1:iBTBdUpu60nZcGWm1X126BfjZhFvjBcfqpU4j7bcMKk=
 github.com/WillBeebe/nexum/v3 v3.10.0/go.mod h1:0ksbOnhXFtjbDvaE72p7gzo8XjcN/lWOdPxCkhXcrOQ=
+github.com/WillBeebe/pgwire v0.1.1 h1:YtF10gm8AExI7pt51K1VBn+JJ+Ej3sBio7GJXnvnP80=
+github.com/WillBeebe/pgwire v0.1.1/go.mod h1:11pTRzPd98t8C991pjJNmnobsdtFYqMRSnnbVx0qdZs=
 github.com/WillBeebe/vestigium v0.1.0 h1:VA5esglq6emyJWqbxUnzAelSAgbkt7SQTJMQG+a2otc=
 github.com/WillBeebe/vestigium v0.1.0/go.mod h1:AVzVSCoRL3iOmMDQnkwABXjjTc6LVVNXP0MFUfkNQMw=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

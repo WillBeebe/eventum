@@ -17,7 +17,7 @@ Eventum separates two distinct operator intents in an explicit, operator-owned `
 
 ## Hard Architectural Boundaries
 
-- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, 5 direct dependencies (`modernc.org/sqlite v1.64.0`, `vestigium v0.1.0`, `nexum/v3 v3.10.0`, `mater v0.3.0`, `golang.org/x/sys v0.49.0`). Zero external broker, hosted service, model key, or GPU required.
+- **Single authority, pure Go, embedded SQLite WAL:** `CGO_ENABLED=0`, 5 direct dependencies (`modernc.org/sqlite v1.64.0`, `vestigium v0.1.0`, `nexum/v3 v3.10.0`, `mater v0.4.0`, `golang.org/x/sys v0.49.0`). Zero external broker, hosted service, model key, or GPU required.
 - **Events carry data, never executable instructions:** Pipelines, verification rules, quotas, and budgets live strictly in the operator-owned registry.
 - **Process completion is never evidence of acceptance:** Targets requiring `verify: "accepted"` fail closed unless an explicit `ProofVerifier` verifies the signed handoff.
 - **Conformance scope:** Local v1 conformance gates `C01`–`C15` pass 15 of 15 (including real OS `SIGKILL` crash tests across all 11 `FaultPoint` boundaries plus cross-process `flock`). Gate `C16` (M4 two-peer Comlink federation, `adapter/comlink`) is an opt-in preview disabled by default (`Config.Enabled == false` fails closed with `unsupported` / `capability_missing`).
