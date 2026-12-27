@@ -17,6 +17,9 @@ import (
 )
 
 func (h *LocalHost) reconcileDirtyCampaigns(ctx context.Context, skipFailed map[string]bool, emitMissing bool) (int, []string, error) {
+	if h.wakeWorkflowID == "" {
+		return 0, nil, nil
+	}
 	dirty, err := h.store.ListRuntimeStateByPrefix(ctx, runtimeDirtyPrefix, defaultDirtyLimit)
 	if err != nil {
 		return 0, nil, err
@@ -467,7 +470,12 @@ func selectDefaultVerifyLevel(ctx context.Context, cfg LocalConfig, targetID str
 	return contract.VerifyCompleted, nil
 }
 
-func resolveRegistry(cfg LocalConfig, targetID, workflowID, wakeSource string, verify contract.VerifyLevel) (contract.Registry, []byte, error) {
+func resolveRegistry(
+	cfg LocalConfig,
+	targetID, workflowID, wakeSource string,
+	changeTargetID, changeWorkflowID, changeWakeSource, changeWakeTopic string,
+	verify contract.VerifyLevel,
+) (contract.Registry, []byte, error) {
 	if len(cfg.RawRegistry) > 0 {
 		reg, err := contract.DecodeRegistry(cfg.RawRegistry)
 		if err != nil {
@@ -478,6 +486,23 @@ func resolveRegistry(cfg LocalConfig, targetID, workflowID, wakeSource string, v
 	var reg contract.Registry
 	if cfg.Registry != nil {
 		reg = *cfg.Registry
+	} else if cfg.EnableChangeWake {
+		if cfg.IncludeExperimentWorkflow {
+			reg = DefaultExperimentRegistry(cfg.Namespace, targetID, workflowID, wakeSource, verify, cfg.Limits)
+			reg = AddChangeWakeWorkflow(reg, ChangeWorkflowConfig{
+				TargetID:   changeTargetID,
+				Pipeline:   DefaultChangePipeline,
+				WorkflowID: changeWorkflowID,
+				StepID:     DefaultChangeStepID,
+				WakeSource: changeWakeSource,
+				WakeTopic:  changeWakeTopic,
+			}, verify)
+		} else {
+			reg = DefaultChangeWakeRegistry(cfg.Namespace, changeTargetID, changeWorkflowID, changeWakeSource, changeWakeTopic, verify, cfg.Limits)
+		}
+		for _, extra := range cfg.ChangeWorkflowSpecs {
+			reg = AddChangeWakeWorkflow(reg, extra, verify)
+		}
 	} else {
 		reg = DefaultExperimentRegistry(cfg.Namespace, targetID, workflowID, wakeSource, verify, cfg.Limits)
 	}
@@ -490,6 +515,77 @@ func resolveRegistry(cfg LocalConfig, targetID, workflowID, wakeSource string, v
 		return contract.Registry{}, nil, contract.WrapError(contract.ErrKindInvalid, contract.ReasonInvalidJSON, "marshal registry", err)
 	}
 	return norm.Registry, raw, nil
+}
+
+func locateChangeWakeWorkflows(reg contract.Registry, preferredID, customTopic string) map[string]scopedWorkflowBinding {
+	out := make(map[string]scopedWorkflowBinding)
+	for _, wf := range reg.Workflows {
+		if wf.On == nil {
+			continue
+		}
+		if !isChangeWakeTopic(wf.On.Type) && (customTopic == "" || wf.On.Type != customTopic || wf.ID != preferredID) {
+			continue
+		}
+		stepID := DefaultChangeStepID
+		if len(wf.Steps) > 0 && wf.Steps[0].ID != "" {
+			stepID = wf.Steps[0].ID
+		}
+		existing, ok := out[wf.ID]
+		if !ok || wf.Version > existing.workflowVersion {
+			out[wf.ID] = scopedWorkflowBinding{
+				workflowID:      wf.ID,
+				workflowVersion: wf.Version,
+				stepID:          stepID,
+				wakeSource:      wf.On.Source,
+				wakeTopic:       wf.On.Type,
+				match:           wf.On.Match,
+			}
+		}
+	}
+	return out
+}
+
+func resolveAllowedChangeSources(cfg LocalConfig, expWakeSource string, scopedWFs map[string]scopedWorkflowBinding) ([]string, map[string]struct{}, error) {
+	if len(scopedWFs) == 0 && len(cfg.AllowedChangeSources) == 0 && !cfg.EnableChangeWake {
+		return nil, nil, nil
+	}
+	reserved := make(map[string]struct{}, len(authz.ReservedInternalSources)+2)
+	for _, rs := range authz.ReservedInternalSources {
+		reserved[rs] = struct{}{}
+	}
+	if expWakeSource != "" {
+		reserved[expWakeSource] = struct{}{}
+	}
+	for _, wf := range scopedWFs {
+		if wf.wakeSource != "" {
+			reserved[wf.wakeSource] = struct{}{}
+		}
+	}
+
+	rawSources := cfg.AllowedChangeSources
+	if len(rawSources) == 0 {
+		rawSources = DefaultChangeSources()
+	}
+	seen := make(map[string]struct{}, len(rawSources))
+	list := make([]string, 0, len(rawSources))
+	for _, s := range rawSources {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "allowed change source must not be empty")
+		}
+		if err := contract.ValidateID(s); err != nil {
+			return nil, nil, err
+		}
+		if _, isRes := reserved[s]; isRes {
+			return nil, nil, contract.NewError(contract.ErrKindDenied, contract.ReasonSourceDenied,
+				fmt.Sprintf("reserved internal source %q cannot be allowlisted as external change source", s))
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			list = append(list, s)
+		}
+	}
+	return list, seen, nil
 }
 
 func locateWakeWorkflow(reg contract.Registry, preferredID, preferredSource string) (contract.WorkflowSpec, string, error) {
@@ -574,7 +670,14 @@ func buildHostBindings(ctx context.Context, reg contract.Registry, execMap *engi
 	}, nil
 }
 
-func buildLocalPolicy(reg contract.Registry, principal, wakeSource string, extraSources []string) authz.Policy {
+func buildLocalPolicy(
+	reg contract.Registry,
+	principal, wakeSource string,
+	extraSources []string,
+	hasExperimentWF bool,
+	scopedWFs map[string]scopedWorkflowBinding,
+	changeSources []string,
+) authz.Policy {
 	pol := engine.LocalOperatorPolicyForRegistry(reg, principal, reg.Namespace)
 	if len(pol.Grants) == 0 {
 		pol.Grants = []authz.PrincipalGrant{{
@@ -590,9 +693,19 @@ func buildLocalPolicy(reg contract.Registry, principal, wakeSource string, extra
 	})
 	g.Namespaces = appendUnique(g.Namespaces, []string{reg.Namespace})
 	g.Audiences = appendUnique(g.Audiences, []string{reg.Namespace})
-	g.Sources = appendUnique(g.Sources, append(DefaultFactSources(), wakeSource))
-	g.Sources = appendUnique(g.Sources, extraSources)
-	g.Topics = appendUnique(g.Topics, append(ExperimentFactTopics(), TopicWakeRequested))
+	if hasExperimentWF {
+		g.Sources = appendUnique(g.Sources, append(DefaultFactSources(), wakeSource))
+		g.Sources = appendUnique(g.Sources, extraSources)
+		g.Topics = appendUnique(g.Topics, append(ExperimentFactTopics(), TopicWakeRequested))
+	}
+	if len(scopedWFs) > 0 {
+		g.Sources = appendUnique(g.Sources, changeSources)
+		g.Topics = appendUnique(g.Topics, ChangeFactTopics())
+		for _, wf := range scopedWFs {
+			g.Sources = appendUnique(g.Sources, []string{wf.wakeSource})
+			g.Topics = appendUnique(g.Topics, []string{wf.wakeTopic})
+		}
+	}
 	return pol
 }
 

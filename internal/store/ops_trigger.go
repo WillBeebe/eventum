@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -47,47 +50,332 @@ func (t *RuntimeStateTx) Delete(key string) error {
 	return mapSQLiteError(err, "delete runtime_state in tx")
 }
 
+// BlockedRecordError identifies the exact journal sequence and event_key where
+// scanning or range validation stopped on a malformed or corrupt record.
+type BlockedRecordError struct {
+	Seq      uint64
+	EventKey contract.Key
+	Topic    string
+	Err      error
+}
+
+func (e *BlockedRecordError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("blocked at journal seq %d (event_key=%s topic=%s): %v", e.Seq, e.EventKey, e.Topic, e.Err)
+}
+
+func (e *BlockedRecordError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // CountCampaignFactsInSeqRange counts durable journal fact records belonging to
 // namespace and campaignID (matching Correlation == campaignID and an allowlisted
 // topic) with sequence in (afterSeq, throughSeq] inside the active write tx.
 func (t *RuntimeStateTx) CountCampaignFactsInSeqRange(namespace, campaignID string, afterSeq, throughSeq uint64, topics []string) (uint64, error) {
-	if throughSeq <= afterSeq || len(topics) == 0 {
+	return t.CountCorrelationFactsInSeqRange(namespace, campaignID, afterSeq, throughSeq, topics, nil)
+}
+
+// CountCorrelationFactsInSeqRange counts durable journal fact records belonging
+// to (namespace, correlation) with sequence in (afterSeq, throughSeq] using the
+// additive journal index. If any matching record fails envelope decoding,
+// content-digest verification, or validateFn, it fails closed with *BlockedRecordError.
+func (t *RuntimeStateTx) CountCorrelationFactsInSeqRange(
+	namespace, correlation string,
+	afterSeq, throughSeq uint64,
+	topics []string,
+	validateFn func(contract.JournalRecord) error,
+) (uint64, error) {
+	if throughSeq <= afterSeq || len(topics) == 0 || afterSeq >= uint64(math.MaxInt64) {
 		return 0, nil
+	}
+	throughInt := int64(math.MaxInt64)
+	if throughSeq <= uint64(math.MaxInt64) {
+		throughInt = int64(throughSeq)
 	}
 	allowed := make(map[string]struct{}, len(topics))
 	for _, topic := range topics {
 		allowed[topic] = struct{}{}
 	}
 	rows, err := t.conn.QueryContext(t.ctx, `
-		SELECT topic, envelope_json FROM journal
-		WHERE seq > ? AND seq <= ? AND kind = ? AND namespace = ?
+		SELECT seq, kind, event_key, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal
+		FROM journal
+		WHERE namespace = ? AND correlation = ? AND seq > ? AND seq <= ? AND kind = ?
 		ORDER BY seq ASC`,
-		afterSeq, throughSeq, string(contract.JournalFact), namespace,
+		namespace, correlation, int64(afterSeq), throughInt, string(contract.JournalFact),
 	)
 	if err != nil {
-		return 0, mapSQLiteError(err, "count campaign facts in seq range")
+		return 0, mapSQLiteError(err, "count correlation facts in seq range")
 	}
 	defer rows.Close()
 
 	var count uint64
 	for rows.Next() {
-		var topic, envJSON string
-		if err := rows.Scan(&topic, &envJSON); err != nil {
-			return 0, mapSQLiteError(err, "scan campaign fact row in tx")
+		rawRow, scanErr := scanRawJournalScanRow(rows)
+		if scanErr != nil {
+			return 0, mapSQLiteError(scanErr, "scan correlation fact row in tx")
 		}
-		if _, ok := allowed[topic]; !ok {
+		if _, ok := allowed[rawRow.Topic]; !ok {
 			continue
 		}
-		ev, derr := contract.DecodeEvent([]byte(envJSON))
-		if derr != nil || ev.Correlation != campaignID {
-			continue
+		if rawRow.DecodeErr != nil {
+			return 0, &BlockedRecordError{Seq: rawRow.Seq, EventKey: rawRow.EventKey, Topic: rawRow.Topic, Err: rawRow.DecodeErr}
+		}
+		rec := *rawRow.Record
+		if dig, derr := contract.EventContentDigest(rec.Event); derr != nil || dig != rec.ContentDigest {
+			if derr == nil {
+				derr = contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState, "journal content_digest mismatch")
+			}
+			return 0, &BlockedRecordError{Seq: rawRow.Seq, EventKey: rawRow.EventKey, Topic: rawRow.Topic, Err: derr}
+		}
+		if rec.Event.Correlation != correlation {
+			return 0, &BlockedRecordError{
+				Seq:      rawRow.Seq,
+				EventKey: rawRow.EventKey,
+				Topic:    rawRow.Topic,
+				Err:      contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState, "journal envelope correlation mismatch"),
+			}
+		}
+		if validateFn != nil {
+			if verr := validateFn(rec); verr != nil {
+				return 0, &BlockedRecordError{Seq: rawRow.Seq, EventKey: rawRow.EventKey, Topic: rawRow.Topic, Err: verr}
+			}
 		}
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return 0, mapSQLiteError(err, "iterate campaign facts in tx")
+		return 0, mapSQLiteError(err, "iterate correlation facts in tx")
 	}
 	return count, nil
+}
+
+// CountCorrelationFactRowsInSeqRange counts durable indexed journal fact rows
+// matching (namespace, correlation, topic IN topics) in (afterSeq, throughSeq].
+func (t *RuntimeStateTx) CountCorrelationFactRowsInSeqRange(
+	namespace, correlation string,
+	afterSeq, throughSeq uint64,
+	topics []string,
+) (uint64, error) {
+	return countCorrelationFactRowsQuery(t.ctx, t.conn, namespace, correlation, afterSeq, throughSeq, topics)
+}
+
+// CountCorrelationFactRowsInSeqRange counts durable indexed journal fact rows
+// matching (namespace, correlation, topic IN topics) in (afterSeq, throughSeq]
+// on a read-only or general store handle.
+func (s *SQLiteStore) CountCorrelationFactRowsInSeqRange(
+	ctx context.Context,
+	namespace, correlation string,
+	afterSeq, throughSeq uint64,
+	topics []string,
+) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState, "store is closed")
+	}
+	return countCorrelationFactRowsQuery(ctx, s.db, namespace, correlation, afterSeq, throughSeq, topics)
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func countCorrelationFactRowsQuery(
+	ctx context.Context,
+	q rowQuerier,
+	namespace, correlation string,
+	afterSeq, throughSeq uint64,
+	topics []string,
+) (uint64, error) {
+	if throughSeq <= afterSeq || len(topics) == 0 || afterSeq >= uint64(math.MaxInt64) {
+		return 0, nil
+	}
+	throughInt := int64(math.MaxInt64)
+	if throughSeq <= uint64(math.MaxInt64) {
+		throughInt = int64(throughSeq)
+	}
+	var query strings.Builder
+	args := make([]any, 0, 5+len(topics))
+	query.WriteString(`
+		SELECT COUNT(*)
+		FROM journal
+		WHERE namespace = ? AND correlation = ? AND seq > ? AND seq <= ? AND kind = ? AND topic IN (`)
+	args = append(args, namespace, correlation, int64(afterSeq), throughInt, string(contract.JournalFact))
+	for i, tp := range topics {
+		if i > 0 {
+			query.WriteByte(',')
+		}
+		query.WriteByte('?')
+		args = append(args, tp)
+	}
+	query.WriteByte(')')
+
+	var count int64
+	if err := q.QueryRowContext(ctx, query.String(), args...).Scan(&count); err != nil {
+		return 0, mapSQLiteError(err, "count correlation fact rows in seq range")
+	}
+	if count < 0 {
+		return 0, contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState, "negative journal correlation row count")
+	}
+	return uint64(count), nil
+}
+
+// JournalScanOptions configures an indexed, bounded range scan over journal rows
+// belonging to one (namespace, correlation) stream.
+type JournalScanOptions struct {
+	Namespace         string
+	Correlation       string
+	Topics            []string
+	AfterSeq          uint64
+	ThroughSeq        uint64
+	MaxScannedRecords int
+}
+
+// JournalScanRow represents one scanned journal row, preserving exact seq/key/topic
+// metadata even when envelope JSON decoding fails so callers never advance past a
+// malformed required record.
+type JournalScanRow struct {
+	Seq           uint64
+	Kind          contract.JournalEntryKind
+	EventKey      contract.Key
+	Topic         string
+	ContentDigest contract.Digest
+	EnvelopeBytes int
+	Record        *contract.JournalRecord
+	DecodeErr     error
+}
+
+// JournalScanResult returns one bounded page from ScanJournalByCorrelation.
+type JournalScanResult struct {
+	Rows           []JournalScanRow
+	ScannedRecords int
+	ReachedEnd     bool
+}
+
+// ScanJournalByCorrelation performs an indexed, bounded scan of journal entries
+// for (opts.Namespace, opts.Correlation) strictly in (AfterSeq, ThroughSeq].
+func (s *SQLiteStore) ScanJournalByCorrelation(ctx context.Context, opts JournalScanOptions) (JournalScanResult, error) {
+	if err := contract.ValidateID(opts.Namespace); err != nil {
+		return JournalScanResult{}, err
+	}
+	if err := contract.ValidateID(opts.Correlation); err != nil {
+		return JournalScanResult{}, err
+	}
+	if opts.MaxScannedRecords <= 0 {
+		return JournalScanResult{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "max_scanned_records must be positive")
+	}
+	if opts.ThroughSeq < opts.AfterSeq {
+		return JournalScanResult{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonInvalidID, "through_seq must be >= after_seq")
+	}
+	if opts.ThroughSeq == opts.AfterSeq || opts.AfterSeq >= uint64(math.MaxInt64) {
+		return JournalScanResult{ReachedEnd: true}, nil
+	}
+	throughInt := int64(math.MaxInt64)
+	if opts.ThroughSeq <= uint64(math.MaxInt64) {
+		throughInt = int64(opts.ThroughSeq)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return JournalScanResult{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState, "store is closed")
+	}
+
+	var query strings.Builder
+	args := make([]any, 0, 6+len(opts.Topics))
+	query.WriteString(`
+		SELECT seq, kind, event_key, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal
+		FROM journal
+		WHERE namespace = ? AND correlation = ?`)
+	args = append(args, opts.Namespace, opts.Correlation)
+
+	if len(opts.Topics) == 1 {
+		query.WriteString(` AND topic = ?`)
+		args = append(args, opts.Topics[0])
+	} else if len(opts.Topics) > 1 {
+		query.WriteString(` AND topic IN (`)
+		for i, tp := range opts.Topics {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteByte('?')
+			args = append(args, tp)
+		}
+		query.WriteByte(')')
+	}
+	query.WriteString(` AND seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?`)
+	args = append(args, int64(opts.AfterSeq), throughInt, opts.MaxScannedRecords+1)
+
+	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return JournalScanResult{}, mapSQLiteError(err, "scan journal by correlation")
+	}
+	defer rows.Close()
+
+	var out JournalScanResult
+	hasMore := false
+	for rows.Next() {
+		if len(out.Rows) >= opts.MaxScannedRecords {
+			hasMore = true
+			break
+		}
+		row, scanErr := scanRawJournalScanRow(rows)
+		if scanErr != nil {
+			return JournalScanResult{}, mapSQLiteError(scanErr, "scan journal correlation row")
+		}
+		out.Rows = append(out.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return JournalScanResult{}, mapSQLiteError(err, "iterate journal correlation rows")
+	}
+	out.ScannedRecords = len(out.Rows)
+	out.ReachedEnd = !hasMore
+	return out, nil
+}
+
+func scanRawJournalScanRow(r rowScanner) (JournalScanRow, error) {
+	var row JournalScanRow
+	var kindStr, envJSON, recAtStr, principalStr, polDigStr, linJSON string
+	var intFlag int
+	if err := r.Scan(
+		&row.Seq, &kindStr, &row.EventKey, &row.Topic, &row.ContentDigest,
+		&envJSON, &recAtStr, &principalStr, &polDigStr, &linJSON, &intFlag,
+	); err != nil {
+		return JournalScanRow{}, err
+	}
+	row.Kind = contract.JournalEntryKind(kindStr)
+	row.EnvelopeBytes = len(envJSON)
+
+	parsedEv, derr := contract.DecodeEvent([]byte(envJSON))
+	if derr != nil {
+		row.DecodeErr = derr
+		return row, nil
+	}
+	if row.Topic != parsedEv.Type {
+		row.DecodeErr = contract.NewError(contract.ErrKindPermanent, contract.ReasonCorruptState,
+			fmt.Sprintf("journal indexed topic %q mismatches envelope type %q", row.Topic, parsedEv.Type))
+		return row, nil
+	}
+	rec := contract.JournalRecord{
+		Seq:           row.Seq,
+		Kind:          row.Kind,
+		EventKey:      row.EventKey,
+		ContentDigest: row.ContentDigest,
+		Event:         parsedEv,
+		Principal:     principalStr,
+		PolicyDigest:  contract.Digest(polDigStr),
+		Internal:      intFlag != 0,
+	}
+	if t, terr := contract.ParseUTC(recAtStr); terr == nil {
+		rec.RecordedAt = t
+	}
+	_ = json.Unmarshal([]byte(linJSON), &rec.Lineage)
+	row.Record = &rec
+	return row, nil
 }
 
 // AppendEventWithRuntimeTx appends ev atomically with an optional runtime_state

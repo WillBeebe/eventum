@@ -407,9 +407,10 @@ func (s *SQLiteStore) appendEventTx(ctx context.Context, conn *sql.Conn, ev cont
 		intVal = 1
 	}
 	res, err := conn.ExecContext(ctx, `
-		INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, correlation, subject, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(contract.JournalFact), string(prep.evKey), ev.Namespace, ev.Source, ev.ID, ev.Type,
+		ev.Correlation, ev.Subject,
 		string(prep.contentDig), string(prep.envBytes), formatStoreUTC(prep.recordedAt),
 		principal, string(policyDigest), string(prep.lineageBytes), intVal,
 	)
@@ -727,9 +728,10 @@ func (s *SQLiteStore) Commit(ctx context.Context, expected contract.Version, dec
 			}
 			lb, _ := json.Marshal(lin)
 			res, err := conn.ExecContext(ctx, `
-				INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+				INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, correlation, subject, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
 				string(contract.JournalDecision), string(ek), dev.Namespace, dev.Source, dev.ID, dev.Type,
+				dev.Correlation, dev.Subject,
 				string(cd), string(eb), formatStoreUTC(evalAt), "eventum.authority",
 				string(decision.PolicyDigest), string(lb),
 			)

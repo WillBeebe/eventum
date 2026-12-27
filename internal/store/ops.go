@@ -642,11 +642,11 @@ func (s *SQLiteStore) CommitOccurrence(ctx context.Context, occ contract.Schedul
 				return err
 			}
 			if _, err := conn.ExecContext(ctx, `
-				INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 1)`,
+				INSERT INTO journal(kind, event_key, namespace, source, event_id, topic, correlation, subject, content_digest, envelope_json, recorded_at, principal, policy_digest, lineage_json, internal)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 1)`,
 				string(contract.JournalFact), string(ek), derivedEvent.Namespace, derivedEvent.Source,
-				derivedEvent.ID, derivedEvent.Type, string(cd), string(eb),
-				formatStoreUTC(now), "eventum.timer", string(policyDigest),
+				derivedEvent.ID, derivedEvent.Type, derivedEvent.Correlation, derivedEvent.Subject,
+				string(cd), string(eb), formatStoreUTC(now), "eventum.timer", string(policyDigest),
 			); err != nil {
 				return mapSQLiteError(err, "append timer event")
 			}

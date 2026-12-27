@@ -3,6 +3,7 @@ package trigger
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,26 +48,35 @@ type LocalPort interface {
 
 // LocalConfig configures a local trigger host backed by SQLiteStore and Engine.
 type LocalConfig struct {
-	DBPath              string
-	ReadOnly            bool
-	Namespace           string
-	Principal           string
-	OwnerID             string
-	Clock               contract.Clock
-	CrashHook           contract.CrashHook
-	Executor            contract.Executor
-	TargetExecutors     map[string]contract.Executor
-	TargetID            string
-	WorkflowID          string
-	WakeSource          string
-	AllowedSources      []string
-	Registry            *contract.Registry
-	RawRegistry         []byte
-	Limits              *contract.LimitsSpec
-	AllowExpandedLimits bool
-	LeaseDuration       time.Duration
-	BatchLimit          int
-	MaxJournalBytes     int64
+	DBPath                    string
+	ReadOnly                  bool
+	Namespace                 string
+	Principal                 string
+	OwnerID                   string
+	Clock                     contract.Clock
+	CrashHook                 contract.CrashHook
+	Executor                  contract.Executor
+	TargetExecutors           map[string]contract.Executor
+	TargetID                  string
+	WorkflowID                string
+	WakeSource                string
+	AllowedSources            []string
+	EnableChangeWake          bool
+	IncludeExperimentWorkflow bool
+	ChangeTargetID            string
+	ChangeWorkflowID          string
+	ChangeWakeSource          string
+	ChangeWakeTopic           string
+	AllowedChangeSources      []string
+	AllowedRefPrefixes        []string
+	ChangeWorkflowSpecs       []ChangeWorkflowConfig
+	Registry                  *contract.Registry
+	RawRegistry               []byte
+	Limits                    *contract.LimitsSpec
+	AllowExpandedLimits       bool
+	LeaseDuration             time.Duration
+	BatchLimit                int
+	MaxJournalBytes           int64
 }
 
 // PublishOption configures optional behavior for RecordFact / RecordRawFact / PublishFact.
@@ -284,23 +294,27 @@ func DefaultExperimentRegistry(namespace, targetID, workflowID, wakeSource strin
 	}
 }
 
-// LocalHost implements LocalPort on top of Eventum's SQLiteStore, MatrixAuthorizer,
-// Router, WorkflowReducer, and Dispatcher without exposing internal packages.
+// LocalHost implements LocalPort and WakePort on top of Eventum's SQLiteStore,
+// MatrixAuthorizer, Router, WorkflowReducer, and Dispatcher without exposing
+// internal packages.
 type LocalHost struct {
-	stateMu             sync.Mutex
-	drainMu             sync.Mutex
-	closed              bool
-	readOnly            bool
-	engine              *engine.Engine
-	store               *store.SQLiteStore
-	authz               *authz.MatrixAuthorizer
-	namespace           string
-	principal           string
-	wakeSource          string
-	wakeWorkflowID      string
-	wakeWorkflowVersion uint64
-	wakeStepID          string
-	maxDepth            int
+	stateMu              sync.Mutex
+	drainMu              sync.Mutex
+	closed               bool
+	readOnly             bool
+	engine               *engine.Engine
+	store                *store.SQLiteStore
+	authz                *authz.MatrixAuthorizer
+	namespace            string
+	principal            string
+	wakeSource           string
+	wakeWorkflowID       string
+	wakeWorkflowVersion  uint64
+	wakeStepID           string
+	maxDepth             int
+	scopedWorkflows      map[string]scopedWorkflowBinding
+	allowedChangeSources map[string]struct{}
+	allowedRefPrefixes   []string
 }
 
 var _ LocalPort = (*LocalHost)(nil)
@@ -318,6 +332,10 @@ func OpenLocal(ctx context.Context, cfg LocalConfig) (*LocalHost, error) {
 	targetID := defaultStr(cfg.TargetID, DefaultTargetID)
 	workflowID := defaultStr(cfg.WorkflowID, DefaultWorkflowID)
 	wakeSource := defaultStr(cfg.WakeSource, DefaultWakeSource)
+	changeTargetID := defaultStr(cfg.ChangeTargetID, DefaultChangeTargetID)
+	changeWorkflowID := defaultStr(cfg.ChangeWorkflowID, DefaultChangeWorkflowID)
+	changeWakeSource := defaultStr(cfg.ChangeWakeSource, DefaultChangeWakeSource)
+	changeWakeTopic := defaultStr(cfg.ChangeWakeTopic, TopicChangeWakeRequested)
 	clk := cfg.Clock
 	if clk == nil {
 		clk = contract.SystemClock{}
@@ -328,17 +346,49 @@ func OpenLocal(ctx context.Context, cfg LocalConfig) (*LocalHost, error) {
 			"LocalConfig.Executor (or TargetExecutors) is required when ReadOnly is false")
 	}
 
-	defaultVerify, err := selectDefaultVerifyLevel(ctx, cfg, targetID)
+	primaryTarget := targetID
+	if cfg.EnableChangeWake && !cfg.IncludeExperimentWorkflow {
+		primaryTarget = changeTargetID
+	}
+	defaultVerify, err := selectDefaultVerifyLevel(ctx, cfg, primaryTarget)
 	if err != nil {
 		return nil, err
 	}
 
-	reg, rawReg, err := resolveRegistry(cfg, targetID, workflowID, wakeSource, defaultVerify)
+	reg, rawReg, err := resolveRegistry(cfg, targetID, workflowID, wakeSource, changeTargetID, changeWorkflowID, changeWakeSource, changeWakeTopic, defaultVerify)
 	if err != nil {
 		return nil, err
 	}
 
-	wakeWF, wakeStepID, err := locateWakeWorkflow(reg, workflowID, wakeSource)
+	scopedWFs := locateChangeWakeWorkflows(reg, changeWorkflowID, changeWakeTopic)
+	if cfg.EnableChangeWake && len(scopedWFs) == 0 {
+		return nil, contract.NewError(contract.ErrKindInvalid, contract.ReasonMissingReference,
+			fmt.Sprintf("registry missing scoped change wakeup workflow (preferred %q on %q)", changeWorkflowID, changeWakeTopic))
+	}
+
+	var wakeWF contract.WorkflowSpec
+	var wakeStepID string
+	hasExpWF := false
+	if !cfg.EnableChangeWake || cfg.IncludeExperimentWorkflow || len(scopedWFs) == 0 {
+		wf, sid, werr := locateWakeWorkflow(reg, workflowID, wakeSource)
+		if werr != nil {
+			if len(scopedWFs) == 0 || cfg.IncludeExperimentWorkflow {
+				return nil, werr
+			}
+		} else {
+			wakeWF = wf
+			wakeStepID = sid
+			hasExpWF = true
+		}
+	} else {
+		if wf, sid, werr := locateWakeWorkflow(reg, workflowID, wakeSource); werr == nil {
+			wakeWF = wf
+			wakeStepID = sid
+			hasExpWF = true
+		}
+	}
+
+	changeSrcList, allowedChangeSrcMap, err := resolveAllowedChangeSources(cfg, wakeSource, scopedWFs)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +399,7 @@ func OpenLocal(ctx context.Context, cfg LocalConfig) (*LocalHost, error) {
 		return nil, err
 	}
 
-	pol := buildLocalPolicy(reg, principal, wakeSource, cfg.AllowedSources)
+	pol := buildLocalPolicy(reg, principal, wakeSource, cfg.AllowedSources, hasExpWF, scopedWFs, changeSrcList)
 	matrixAuth, err := authz.NewMatrixAuthorizer(pol)
 	if err != nil {
 		return nil, err
@@ -381,18 +431,29 @@ func OpenLocal(ctx context.Context, cfg LocalConfig) (*LocalHost, error) {
 		maxDepth = reg.Limits.Depth
 	}
 
+	var expWakeSrc, expWFID string
+	var expWFVer uint64
+	if hasExpWF {
+		expWakeSrc = wakeWF.On.Source
+		expWFID = wakeWF.ID
+		expWFVer = wakeWF.Version
+	}
+
 	return &LocalHost{
-		readOnly:            cfg.ReadOnly,
-		engine:              eng,
-		store:               eng.Store(),
-		authz:               matrixAuth,
-		namespace:           reg.Namespace,
-		principal:           principal,
-		wakeSource:          wakeWF.On.Source,
-		wakeWorkflowID:      wakeWF.ID,
-		wakeWorkflowVersion: wakeWF.Version,
-		wakeStepID:          wakeStepID,
-		maxDepth:            maxDepth,
+		readOnly:             cfg.ReadOnly,
+		engine:               eng,
+		store:                eng.Store(),
+		authz:                matrixAuth,
+		namespace:            reg.Namespace,
+		principal:            principal,
+		wakeSource:           expWakeSrc,
+		wakeWorkflowID:       expWFID,
+		wakeWorkflowVersion:  expWFVer,
+		wakeStepID:           wakeStepID,
+		maxDepth:             maxDepth,
+		scopedWorkflows:      scopedWFs,
+		allowedChangeSources: allowedChangeSrcMap,
+		allowedRefPrefixes:   append([]string(nil), cfg.AllowedRefPrefixes...),
 	}, nil
 }
 
@@ -427,6 +488,9 @@ func (h *LocalHost) RecordFact(ctx context.Context, ev contract.Event, opts ...P
 	}
 	if err := h.requireWritable(); err != nil {
 		return FactReceipt{}, err
+	}
+	if h.wakeWorkflowID == "" {
+		return FactReceipt{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonMissingReference, "no experiment wake workflow configured on trigger host")
 	}
 
 	fact, err := ExtractExperimentFact(ev)
@@ -556,6 +620,9 @@ func (h *LocalHost) WakeCampaign(ctx context.Context, campaignID string) (WakeRe
 	if err := h.requireWritable(); err != nil {
 		return WakeReceipt{}, err
 	}
+	if h.wakeWorkflowID == "" {
+		return WakeReceipt{}, contract.NewError(contract.ErrKindInvalid, contract.ReasonMissingReference, "no experiment wake workflow configured on trigger host")
+	}
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
 	if h.closed {
@@ -578,12 +645,18 @@ func (h *LocalHost) StepOnce(ctx context.Context) (StepOutcome, error) {
 	if _, _, err := h.reconcileDirtyCampaigns(ctx, nil, true); err != nil {
 		return StepOutcome{}, err
 	}
+	if _, _, err := h.reconcileDirtyScopedWakes(ctx, nil, true); err != nil {
+		return StepOutcome{}, err
+	}
 	sum, err := h.engine.StepOnce(ctx)
 	if err != nil {
 		return StepOutcome{}, err
 	}
 	if _, _, rerr := h.reconcileDirtyCampaigns(ctx, nil, false); rerr != nil {
 		return StepOutcome{}, rerr
+	}
+	if _, _, serr := h.reconcileDirtyScopedWakes(ctx, nil, false); serr != nil {
+		return StepOutcome{}, serr
 	}
 	return mapStepOutcome(sum), nil
 }
@@ -603,6 +676,7 @@ func (h *LocalHost) Drain(ctx context.Context) (DrainOutcome, error) {
 func (h *LocalHost) drainWithReconcileLocked(ctx context.Context) (DrainOutcome, error) {
 	var total DrainOutcome
 	triedFailed := make(map[string]bool)
+	skipScoped := make(map[string]uint64)
 
 	for {
 		wakes, failedCampaigns, err := h.reconcileDirtyCampaigns(ctx, triedFailed, true)
@@ -613,6 +687,15 @@ func (h *LocalHost) drainWithReconcileLocked(ctx context.Context) (DrainOutcome,
 			triedFailed[cid] = true
 		}
 		total.WakesEmitted += wakes
+
+		scopedWakes, newSkipScoped, err := h.reconcileDirtyScopedWakes(ctx, skipScoped, true)
+		if err != nil {
+			return total, err
+		}
+		for sk, seq := range newSkipScoped {
+			skipScoped[sk] = seq
+		}
+		total.WakesEmitted += scopedWakes
 
 		sum, err := h.engine.Drain(ctx)
 		mergeDrainOutcome(&total, sum)
@@ -628,7 +711,17 @@ func (h *LocalHost) drainWithReconcileLocked(ctx context.Context) (DrainOutcome,
 			triedFailed[cid] = true
 		}
 		total.WakesEmitted += moreWakes
-		if moreWakes == 0 || sum.Paused || sum.Halted {
+
+		moreScopedWakes, newSkipAfter, serr := h.reconcileDirtyScopedWakes(ctx, skipScoped, true)
+		if serr != nil {
+			return total, serr
+		}
+		for sk, seq := range newSkipAfter {
+			skipScoped[sk] = seq
+		}
+		total.WakesEmitted += moreScopedWakes
+
+		if (moreWakes == 0 && moreScopedWakes == 0) || sum.Paused || sum.Halted {
 			return total, nil
 		}
 	}
@@ -680,17 +773,28 @@ func (h *LocalHost) ReadCampaignFacts(ctx context.Context, campaignID string, af
 	cursor := afterSeq
 	var out []FactRecord
 	for len(out) < limit {
-		page, err := h.store.ReadJournal(ctx, cursor, defaultJournalPage)
+		scanRes, err := h.store.ScanJournalByCorrelation(ctx, store.JournalScanOptions{
+			Namespace:         h.namespace,
+			Correlation:       campaignID,
+			Topics:            ExperimentFactTopics(),
+			AfterSeq:          cursor,
+			ThroughSeq:        math.MaxInt64,
+			MaxScannedRecords: defaultJournalPage,
+		})
 		if err != nil {
 			return nil, err
 		}
-		if len(page) == 0 {
+		if len(scanRes.Rows) == 0 {
 			break
 		}
-		for _, rec := range page {
-			if rec.Seq > cursor {
-				cursor = rec.Seq
+		for _, row := range scanRes.Rows {
+			if row.Seq > cursor {
+				cursor = row.Seq
 			}
+			if row.DecodeErr != nil || row.Record == nil {
+				continue
+			}
+			rec := *row.Record
 			if rec.Kind != contract.JournalFact || rec.Event.Namespace != h.namespace || rec.Event.Correlation != campaignID {
 				continue
 			}
@@ -706,7 +810,7 @@ func (h *LocalHost) ReadCampaignFacts(ctx context.Context, campaignID string, af
 				break
 			}
 		}
-		if len(page) < defaultJournalPage {
+		if scanRes.ReachedEnd {
 			break
 		}
 	}

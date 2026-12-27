@@ -22,7 +22,7 @@ const ApplicationID uint32 = 0x4556544D
 
 // CurrentSchemaVersion is the highest SQLite user_version understood by this binary.
 // Databases with user_version > CurrentSchemaVersion are refused fail-closed (C15).
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 type migration struct {
 	version int
@@ -332,6 +332,15 @@ CREATE TABLE audit (
 CREATE INDEX idx_audit_ns_seq ON audit(namespace, seq);
 `,
 	},
+	{
+		version: 2,
+		sql: `
+ALTER TABLE journal ADD COLUMN correlation TEXT NOT NULL DEFAULT '';
+ALTER TABLE journal ADD COLUMN subject TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_journal_ns_corr_seq ON journal(namespace, correlation, seq);
+CREATE INDEX idx_journal_ns_corr_topic_seq ON journal(namespace, correlation, topic, seq);
+`,
+	},
 }
 
 func migrationChecksum(sqlText string) string {
@@ -383,15 +392,17 @@ func checkAndMigrate(ctx context.Context, db *sql.DB, readOnly bool, now time.Ti
 	}
 
 	if userVersion == CurrentSchemaVersion {
-		// Verify recorded migration checksum matches current schema.
-		var storedChecksum string
-		err := db.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, CurrentSchemaVersion).Scan(&storedChecksum)
-		if err != nil {
-			return contract.WrapError(contract.ErrKindPermanent, contract.ReasonSchemaIncompatible, "missing schema_migrations record", err)
-		}
-		want := migrationChecksum(migrations[len(migrations)-1].sql)
-		if storedChecksum != want {
-			return contract.NewError(contract.ErrKindPermanent, contract.ReasonSchemaIncompatible, "migration checksum mismatch")
+		// Verify recorded migration checksums match all known schema versions.
+		for _, m := range migrations {
+			var storedChecksum string
+			err := db.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, m.version).Scan(&storedChecksum)
+			if err != nil {
+				return contract.WrapError(contract.ErrKindPermanent, contract.ReasonSchemaIncompatible, fmt.Sprintf("missing schema_migrations record v%d", m.version), err)
+			}
+			want := migrationChecksum(m.sql)
+			if storedChecksum != want {
+				return contract.NewError(contract.ErrKindPermanent, contract.ReasonSchemaIncompatible, fmt.Sprintf("migration checksum mismatch v%d", m.version))
+			}
 		}
 		return nil
 	}
@@ -423,6 +434,11 @@ func checkAndMigrate(ctx context.Context, db *sql.DB, readOnly bool, now time.Ti
 			if _, err := conn.ExecContext(ctx, m.sql); err != nil {
 				return mapSQLiteError(err, fmt.Sprintf("apply migration v%d", m.version))
 			}
+			if m.version == 2 {
+				if err := backfillJournalScopeIndexTx(ctx, conn); err != nil {
+					return err
+				}
+			}
 			if _, err := conn.ExecContext(ctx,
 				`INSERT INTO schema_migrations(version, checksum, applied_at) VALUES(?, ?, ?)`,
 				m.version, migrationChecksum(m.sql), formatStoreUTC(now),
@@ -444,6 +460,53 @@ func checkAndMigrate(ctx context.Context, db *sql.DB, readOnly bool, now time.Ti
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func backfillJournalScopeIndexTx(ctx context.Context, conn *sql.Conn) error {
+	var afterSeq int64
+	type rowMeta struct {
+		seq         int64
+		correlation string
+		subject     string
+	}
+	for {
+		rows, err := conn.QueryContext(ctx, `SELECT seq, envelope_json FROM journal WHERE seq > ? ORDER BY seq ASC LIMIT 512`, afterSeq)
+		if err != nil {
+			return mapSQLiteError(err, "scan journal for index backfill")
+		}
+		var batch []rowMeta
+		var lastSeq int64
+		for rows.Next() {
+			var seq int64
+			var envJSON string
+			if err := rows.Scan(&seq, &envJSON); err != nil {
+				rows.Close()
+				return mapSQLiteError(err, "scan journal row for index backfill")
+			}
+			lastSeq = seq
+			if ev, derr := contract.DecodeEvent([]byte(envJSON)); derr == nil {
+				if ev.Correlation != "" || ev.Subject != "" {
+					batch = append(batch, rowMeta{seq: seq, correlation: ev.Correlation, subject: ev.Subject})
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return mapSQLiteError(err, "iterate journal for index backfill")
+		}
+		rows.Close()
+		for _, item := range batch {
+			if _, err := conn.ExecContext(ctx, `UPDATE journal SET correlation = ?, subject = ? WHERE seq = ?`,
+				item.correlation, item.subject, item.seq); err != nil {
+				return mapSQLiteError(err, "backfill journal index columns")
+			}
+		}
+		if lastSeq == 0 || lastSeq == afterSeq {
+			break
+		}
+		afterSeq = lastSeq
 	}
 	return nil
 }
