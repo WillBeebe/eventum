@@ -30,7 +30,7 @@ Transport attempts reuse the effect key. Only a **known terminal failure** under
 
 ## 2. Persistence and execution loop
 
-Use Go 1.26, `database/sql` and a pinned pure-Go SQLite driver. Local filesystem, one daemon owner, one serialized writer, WAL, `synchronous=FULL`, foreign keys enabled per connection, bounded busy timeout. Use short immediate write transactions. Never hold SQLite during network, process or Vestigium I/O. Use migrations with an application ID, schema version and tested backup; refuse newer databases. Suggested minimum logical tables (every logical key includes namespace unless authority-wide):
+Use Go 1.27, `database/sql` and a pinned pure-Go SQLite driver. Local filesystem, one daemon owner, one serialized writer, WAL, `synchronous=FULL`, foreign keys enabled per connection, bounded busy timeout. Use short immediate write transactions. Never hold SQLite during network, process or Vestigium I/O. Use migrations with an application ID, schema version and tested backup; refuse newer databases. Suggested minimum logical tables (every logical key includes namespace unless authority-wide):
 
 | Table | Key / index | Durable contents |
 | --- | --- | --- |
