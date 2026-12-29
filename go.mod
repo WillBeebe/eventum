@@ -1,17 +1,17 @@
 module github.com/WillBeebe/eventum
 
-go 1.26.0
+go 1.27.0
 
 require (
-	github.com/WillBeebe/mater v1.0.1
-	github.com/WillBeebe/nexum/v3 v3.12.1
-	github.com/WillBeebe/vestigium v0.2.1
+	github.com/WillBeebe/mater v1.0.2
+	github.com/WillBeebe/nexum/v3 v3.12.2
+	github.com/WillBeebe/vestigium v0.2.2
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
-	github.com/WillBeebe/pgwire v0.1.1 // indirect
+	github.com/WillBeebe/pgwire v0.1.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
