@@ -16,7 +16,7 @@ This document records the measured **local v1 (M0–M3, C01–C15)** qualificati
 | --- | --- |
 | Qualification date (UTC) | `2026-12-20` |
 | Go toolchain | `go1.27.4 linux/amd64` |
-| Go module directive | `go 1.26.0` ([go.mod](../go.mod)) |
+| Go module directive | `go 1.27.0` ([go.mod](../go.mod)) |
 | OS / Kernel | `Linux x86_64 (amd64)` |
 | CPU | `24` vCPUs, `Intel(R) Xeon(R) CPU @ 2.20GHz` |
 | Base repository HEAD | `b23ab60e72545147c8eafedccafc6b93a02c6873` (merged `E00`–`E17` working tree) |

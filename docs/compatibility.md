@@ -8,7 +8,7 @@ No `internal/` packages from companion repositories (`nectere`, `nexum`, `vestig
 
 | Component | Pinned Version | Verification Basis | Notes |
 | --- | --- | --- | --- |
-| Go language directive | `go 1.26.0` | `go.mod` (tested with `go1.27.4 linux/amd64`) | Pure Go builds verified with `CGO_ENABLED=0` and `-race` |
+| Go language directive | `go 1.27.0` | `go.mod` (tested with `go1.27.4 linux/amd64`) | Pure Go builds verified with `CGO_ENABLED=0` and `-race` |
 | SQLite driver | `modernc.org/sqlite v1.64.0` | Cached in `GOMODCACHE`, verified with `go vet -tags depcheck` | Pure Go `database/sql` driver, no CGo required |
 | Evidence graph library | `github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd` | `go doc github.com/WillBeebe/vestigium` | Public Go API only (`SchemaVersion = "vestigium/v1"`) |
 | POSIX locking / peer cred | `golang.org/x/sys v0.49.0` | Cached in `GOMODCACHE`, `unix.Flock` / `O_NOFOLLOW` | Scheduler lock compatibility and Unix socket peer checks |
