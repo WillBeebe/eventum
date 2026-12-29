@@ -3,9 +3,9 @@ module github.com/WillBeebe/eventum
 go 1.26.0
 
 require (
-	github.com/WillBeebe/mater v1.0.0
-	github.com/WillBeebe/nexum/v3 v3.12.0
-	github.com/WillBeebe/vestigium v0.2.0
+	github.com/WillBeebe/mater v1.0.1
+	github.com/WillBeebe/nexum/v3 v3.12.1
+	github.com/WillBeebe/vestigium v0.2.1
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.64.0
 )
